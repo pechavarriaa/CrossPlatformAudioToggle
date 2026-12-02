@@ -61,6 +61,11 @@ class LinuxRoutingTests(unittest.TestCase):
                 LinuxRouter(source).toggle({**configuration(), "move_playback_streams": value})
             self.assertEqual(source.calls, [])
 
+    def test_malformed_references_fail_before_the_tray_builds_device_choices(self):
+        for value in (True, {"uid": "missing-name"}, {"name": "Device", "uid": ["not-a-name"]}):
+            with self.subTest(value=value), self.assertRaisesRegex(AudioError, "speaker_device"):
+                linux_config({"speaker_device": value})
+
     def test_missing_target_and_mid_switch_failure_never_move_streams(self):
         for missing in (True, False):
             source = FakeSource()

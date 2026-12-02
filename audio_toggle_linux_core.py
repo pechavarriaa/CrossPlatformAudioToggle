@@ -200,6 +200,12 @@ def linux_config(config):
         value = config.get(key)
         if isinstance(value, str) and value:
             normalized[key] = {"name": value, "uid": value}
+        elif value not in (None, "") and not (
+            isinstance(value, dict)
+            and isinstance(value.get("name"), str) and value["name"]
+            and isinstance(value.get("uid"), str) and value["uid"]
+        ):
+            raise AudioError(f"Invalid '{key}' reference. Save a device name and symbolic UID.")
     for key in ("move_playback_streams", "move_recording_streams"):
         if not isinstance(config.get(key, False), bool):
             raise AudioError(f"'{key}' must be true or false.")
