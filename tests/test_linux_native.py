@@ -208,7 +208,10 @@ class PrivatePulseAudioTests(unittest.TestCase):
         )
         self.addCleanup(lambda: self.stop_owned_tray(process))
         self.wait_for(lambda: lock_path.exists() and lock_path.read_text() == str(process.pid), "Tray did not acquire its lock")
-        time.sleep(0.5)
+        self.wait_for(
+            lambda: "Audio Toggle tray ready." in (home / "tray-test.log").read_text(),
+            "Tray did not finish loading GTK and register its shutdown handlers",
+        )
         if process.poll() is not None:
             logfile.seek(0)
             self.fail(f"Tray exited at startup: {logfile.read()}")

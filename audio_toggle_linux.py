@@ -307,6 +307,7 @@ class AudioToggle:
 
     def run(self):
         try:
+            self._log("Audio Toggle tray ready.")
             self.Gtk.main()
         finally:
             self.lock.release()
