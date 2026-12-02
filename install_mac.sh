@@ -58,6 +58,16 @@ if [[ "$APPLE_SILICON" == "1" ]]; then
 fi
 
 mkdir -p "$INSTALL_DIR/icons" "$CONFIG_DIR" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+if [[ -f "$SOURCE_DIR/$SCRIPT_NAME" ]]; then
+    if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
+        cp "$SOURCE_DIR/uninstall_mac.sh" "$INSTALL_DIR/uninstall_mac.sh"
+    fi
+else
+    curl -fsSL "$DOWNLOAD_BASE/uninstall_mac.sh" -o "$INSTALL_DIR/uninstall_mac.sh"
+fi
+source "$INSTALL_DIR/uninstall_mac.sh"
+stop_installed_audio_toggle
+
 for file in "$SCRIPT_NAME" audio_toggle_core.py audio_toggle_apps.py requirements-mac.txt; do
     if [[ -f "$SOURCE_DIR/$SCRIPT_NAME" ]]; then
         if [[ ! -f "$SOURCE_DIR/$file" ]]; then
@@ -80,7 +90,11 @@ elif ! curl -fsSL "$DOWNLOAD_BASE/icons/speaker_template.png" -o "$INSTALL_DIR/i
 fi
 
 echo "Installing isolated Python dependencies..."
-"$PYTHON" -m venv "$INSTALL_DIR/.venv"
+if [[ -L "$INSTALL_DIR/.venv" ]]; then
+    echo "Error: Refusing to clear a symlinked virtual environment. Move it aside and rerun the installer." >&2
+    exit 1
+fi
+"$PYTHON" -m venv --clear "$INSTALL_DIR/.venv"
 VENV_PYTHON="$INSTALL_DIR/.venv/bin/python"
 "$VENV_PYTHON" -m pip install --disable-pip-version-check -r "$INSTALL_DIR/requirements-mac.txt"
 "$VENV_PYTHON" -c 'import rumps, AppKit, UserNotifications, ApplicationServices'
@@ -122,7 +136,6 @@ if [[ ! "$REPLY" =~ ^[Nn]$ ]]; then
     "$VENV_PYTHON" "$INSTALL_DIR/$SCRIPT_NAME" --configure
 fi
 
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 launchctl bootstrap "$DOMAIN" "$PLIST"
 RUNNING=0
 for attempt in {1..10}; do

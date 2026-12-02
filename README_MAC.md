@@ -26,9 +26,10 @@ The installer installs Homebrew if necessary, Homebrew Python 3.13, and
 LaunchAgent. It does not modify system Python or use `--break-system-packages`.
 
 Installation, login startup, and menu-driven configuration all use the same
-virtual-environment interpreter. Rerunning the installer repairs that environment
-after a Homebrew Python upgrade. Existing device preferences are retained unless
-you save a replacement configuration.
+virtual-environment interpreter. Reinstallation stops the installed app before
+replacing its files and recreates the app-owned environment, repairing stale
+Homebrew interpreter links. Device profiles and managed-app preferences are
+retained unless you save a replacement configuration.
 
 ## Requirements and Apple Silicon
 
@@ -243,6 +244,9 @@ curl -fsSL https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioTogg
 
 Or run `bash uninstall_mac.sh` from the checkout. The uninstaller removes the app,
 virtual environment, and LaunchAgent, and asks whether to remove preferences.
+It waits for a verified installed copy to exit, including copies started with a
+relative script path. If shutdown cannot be verified, it leaves application files
+and preferences intact. Lockfiles remain on disk even when preferences are removed.
 
 ## Development
 
@@ -251,7 +255,9 @@ library and do not require macOS or audio hardware:
 
 ```bash
 python -m unittest discover -s tests -t . -v
-bash -n install_mac.sh uninstall_mac.sh
+for script in install_mac.sh uninstall_mac.sh stop_all_instances.sh; do
+  bash -n "$script"
+done
 ```
 
 The macOS CI jobs additionally install and import the actual native dependencies.
