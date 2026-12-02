@@ -1,274 +1,170 @@
-# Audio Toggle for Linux - System Tray Application
+# Audio Toggle for Linux
 
-A lightweight Python application that adds a **system tray icon** to quickly toggle between audio devices on Linux. Switch between headphones and speakers with a single click. Works with both PulseAudio and PipeWire.
+Two audio profiles for PulseAudio and PipeWire's PulseAudio compatibility service
+(`pipewire-pulse`). Requires Python 3.10+ and `pactl`. The tray additionally needs
+GTK3, PyGObject, and AyatanaAppIndicator3 (with an AppIndicator3 fallback).
+GNOME needs an AppIndicator extension; other supported desktops include KDE,
+XFCE, Cinnamon, MATE, and Budgie.
 
-## Quick Install
+## Install
 
-Run this in your terminal:
+From a complete checkout:
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pechavarriaa/WindowsAudioProfiles/main/install_linux.sh | bash
+bash install_linux.sh
 ```
 
-The installer will:
-1. Detect your Linux distribution (Ubuntu, Fedora, Arch, etc.)
-2. Install required dependencies automatically
-3. Install the Audio Toggle application
-4. Show your available audio devices
-5. Let you configure your preferred devices
-6. Set up auto-start on login
+Or install the published version:
 
-## Supported Distributions
-
-- **Ubuntu** / Debian / Linux Mint / Pop!_OS
-- **Fedora** / RHEL / CentOS
-- **Arch Linux** / Manjaro / EndeavourOS
-- **openSUSE**
-- Other distributions (may require manual dependency installation)
-
-## Features
-
-- **One-Click Audio Switching** - Click the tray icon to instantly switch between audio configurations
-- **System Tray Integration** - Runs silently in the background with a convenient tray icon
-- **Native Notifications** - Visual feedback showing which audio device is now active
-- **Auto-Start** - Automatically starts when you log in
-- **PulseAudio & PipeWire Support** - Works with both audio systems
-- **Lightweight** - Minimal resource usage, written in Python
-- **Customizable** - Easily configure your own audio device names
-
-## Use Cases
-
-- Switch between gaming headset and desktop speakers
-- Toggle between work headphones and meeting speakerphone
-- Quick audio output switching for streaming/recording
-- Accessibility: avoid digging through audio settings
-
-## Requirements
-
-- Linux distribution (Ubuntu, Fedora, Arch, etc.)
-- Python 3.6 or later
-- PulseAudio or PipeWire
-- GTK 3
-- AppIndicator3 library
-- libnotify (for notifications)
-
-All dependencies are automatically installed by the installer script.
-
-## Manual Installation
-
-If you prefer to install manually:
-
-### Ubuntu/Debian
 ```bash
-# Install dependencies
-sudo apt update
-sudo apt install -y python3 python3-pip python3-gi gir1.2-appindicator3-0.1 libnotify-bin pulseaudio-utils
-
-# Create directories
-mkdir -p ~/.local/share/audio_toggle
-mkdir -p ~/.config/audio_toggle
-mkdir -p ~/.config/autostart
-
-# Download script
-curl -fsSL https://raw.githubusercontent.com/pechavarriaa/WindowsAudioProfiles/main/audio_toggle_linux.py -o ~/.local/share/audio_toggle/audio_toggle_linux.py
-chmod +x ~/.local/share/audio_toggle/audio_toggle_linux.py
-
-# Configure
-python3 ~/.local/share/audio_toggle/audio_toggle_linux.py --configure
-
-# Run
-python3 ~/.local/share/audio_toggle/audio_toggle_linux.py &
+curl -fsSL https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioToggle/main/install_linux.sh | bash
 ```
 
-### Fedora
+The installer checks dependencies before installing missing packages, stages a
+complete revision, validates Python/shell syntax, stops verified existing
+instances, and preserves preferences. It does not replace your audio server.
+It supports apt, dnf, pacman and zypper; unsupported distributions can install
+the dependencies manually. Older distributions must supply Python 3.10+.
+Use `AUDIO_TOGGLE_PYTHON=/path/to/system/python3` if necessary; a virtualenv
+without distribution GI bindings is not suitable for the tray.
+
+Launch **Audio Toggle** from your application menu. An XDG autostart entry also
+starts it at the next desktop login. Generated desktop entries handle spaces,
+quotes, shell metacharacters, and `%` in installation paths.
+
+## Configure devices
+
+Use **Configure Devices...**, or the GTK-free wizard:
+
 ```bash
-# Install dependencies
-sudo dnf install -y python3 python3-pip python3-gobject gtk3 libappindicator-gtk3 libnotify pulseaudio-utils
-
-# Create directories and download (same as above)
-mkdir -p ~/.local/share/audio_toggle
-mkdir -p ~/.config/audio_toggle
-mkdir -p ~/.config/autostart
-
-curl -fsSL https://raw.githubusercontent.com/pechavarriaa/WindowsAudioProfiles/main/audio_toggle_linux.py -o ~/.local/share/audio_toggle/audio_toggle_linux.py
-chmod +x ~/.local/share/audio_toggle/audio_toggle_linux.py
-
-python3 ~/.local/share/audio_toggle/audio_toggle_linux.py --configure
-python3 ~/.local/share/audio_toggle/audio_toggle_linux.py &
+/usr/bin/python3 "$HOME/.local/share/audio_toggle/audio_toggle_linux.py" --configure
 ```
 
-### Arch Linux
+Select both outputs. A microphone can be left **unchanged** independently in each
+profile. The CLI accepts microphone letters or numbers, including devices beyond
+the letter list. Blank or `-` means unchanged, `q` cancels, and EOF never saves a
+partial configuration. Monitor sources are excluded from the wizard.
+
+New selections store symbolic PulseAudio/PipeWire names plus friendly
+descriptions, never transient numeric indexes. Existing Linux string settings
+are interpreted as their original symbolic names. Endpoint renames do not
+silently select a different device with a matching description; reconnect or
+reconfigure when the actual symbolic name changes.
+
+Settings live in `~/.config/audio_toggle/config.json`. Wizards preserve unrelated
+fields; saves merge edited fields against the latest file under a lock and
+replace JSON atomically. Every operation reloads settings.
+
+## Verified defaults and active app audio
+
+Each toggle validates all requested target devices before changing anything,
+sets and reads back the server defaults, and attempts to restore prior defaults
+on failure. Rollback failures are reported. Shared-output profiles consider the
+microphone and last successful profile; identical profiles are rejected.
+Output-only profiles never query or switch microphones.
+
+**Changing a default does not reliably move already-running app streams.**
+The configuration dialog therefore offers two separate options, both **off by
+default**:
+
+- **Move active playback streams** to the selected output.
+- **Move active recordings/calls** to the selected microphone, only when that
+  profile specifies one. This can change the microphone in a live call; enable
+  it only if that is what you want.
+
+The same options can be added to your existing JSON:
+
+```json
+{
+  "move_playback_streams": true,
+  "move_recording_streams": false
+}
+```
+
+Keep your device/profile fields; this example only shows the additional flags.
+
+Moves use `pactl move-sink-input`/`move-source-output` after defaults are verified.
+Only client-owned streams are considered, not server-owned remap/loopback
+infrastructure. Readbacks distinguish confirmed moves, streams that ended
+naturally, and failures. Each direction has a five-second total budget and a
+64-stream limit. A stream failure is **partial success**: verified defaults stay
+switched and warnings identify remaining work. Stream moves are best effort and
+are not rolled back.
+
+This works at the audio-server layer, including browser/PWA audio such as Teams,
+but **does not edit private Teams/browser preferences or guarantee meeting
+audio**. Apps can reject a move, recreate a stream, or reassert their own choice.
+ALSA-only apps and apps bypassing the PulseAudio compatibility server cannot be
+managed this way. Select "system/default" in an app when persistent following is
+desired. No Linux-specific private Teams adapter is included.
+
+## CLI and diagnostics
+
+These commands work without GTK, a tray, or a display:
+
 ```bash
-# Install dependencies
-# For PulseAudio systems:
-sudo pacman -S --needed python python-pip python-gobject gtk3 libappindicator-gtk3 libnotify pulseaudio
-
-# For PipeWire systems (modern default):
-sudo pacman -S --needed python python-pip python-gobject gtk3 libappindicator-gtk3 libnotify pipewire-pulse
-
-# Create directories and download (same as above)
-mkdir -p ~/.local/share/audio_toggle
-mkdir -p ~/.config/audio_toggle
-mkdir -p ~/.config/autostart
-
-curl -fsSL https://raw.githubusercontent.com/pechavarriaa/WindowsAudioProfiles/main/audio_toggle_linux.py -o ~/.local/share/audio_toggle/audio_toggle_linux.py
-chmod +x ~/.local/share/audio_toggle/audio_toggle_linux.py
-
-python3 ~/.local/share/audio_toggle/audio_toggle_linux.py --configure
-python3 ~/.local/share/audio_toggle/audio_toggle_linux.py &
+python3 audio_toggle_linux.py --check
+python3 audio_toggle_linux.py --toggle
+python3 audio_toggle_linux.py --toggle --config /path/to/config.json
 ```
 
-## Usage
+`--toggle` exits `0` on success, `1` on routing/configuration failure, and `2` when
+defaults switched but stream movement had warnings. A running tray remembers
+otherwise indistinguishable states. Independent one-shot calls can supply
+`--last-profile 0` or `1` when needed.
 
-### System Tray Mode (Recommended)
-After installation, the app appears in the system tray:
-- **Click icon**: Opens menu with options
-- **Select "Toggle Audio"**: Switch between audio configurations
-- **Select "Configure Devices..."**: Reconfigure your audio devices
-- **Select "Quit"**: Exit the application
+`pactl` is discovered on `PATH`; commands use the C locale and a five-second
+per-command timeout. JSON enumeration is preferred; older clients with no JSON
+option use C-locale text enumeration. Legacy default-query commands also fall
+back to `pactl info`. An unreachable server or malformed data is an error, not
+an empty device list.
 
-### Configuration
+The tray runs device operations, configuration saves, and notifications off the
+GTK thread. Quit waits for an active operation and records its outcome in
+`~/.config/audio_toggle/audio_toggle.log`, even if the notification is suppressed.
+Notifications require optional `notify-send` and a desktop notification service;
+the menu and log remain available without them.
 
-The application switches between two audio configurations:
-
-**Profile 1:**
-- Output: Your primary output (e.g., Speakers/Monitor)
-- Input: Your primary input (e.g., Webcam/Stand microphone)
-
-**Profile 2:**
-- Output: Your secondary output (e.g., Headset)
-- Input: Your secondary input (e.g., Headset microphone)
-
-To reconfigure at any time:
-```bash
-python3 ~/.local/share/audio_toggle/audio_toggle_linux.py --configure
-```
-
-Or use the "Configure Devices..." option from the tray icon menu.
-
-## Auto-Start with Your Desktop
-
-The installer automatically sets up auto-start. If you installed manually and want to enable auto-start, create a desktop file at `~/.config/autostart/audio-toggle.desktop`:
-
-```ini
-[Desktop Entry]
-Type=Application
-Name=Audio Toggle
-Comment=Toggle between audio devices
-Exec=python3 /home/YOUR_USERNAME/.local/share/audio_toggle/audio_toggle_linux.py
-Icon=audio-volume-high
-Terminal=false
-X-GNOME-Autostart-enabled=true
-```
-
-## Troubleshooting
-
-### Tray icon doesn't appear
-
-**GNOME Desktop:**
-GNOME removed native tray icon support. Install an extension:
-```bash
-# Ubuntu/Debian
-sudo apt install gnome-shell-extension-appindicator
-
-# Fedora
-sudo dnf install gnome-shell-extension-appindicator
-
-# Then enable it
-gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com
-```
-
-**Other desktops:** KDE Plasma, XFCE, Cinnamon, MATE should work out of the box.
-
-### "pactl not found" error
-```bash
-# Ubuntu/Debian
-sudo apt install pulseaudio-utils
-
-# Fedora
-sudo dnf install pulseaudio-utils
-
-# Arch Linux
-# For PulseAudio:
-sudo pacman -S pulseaudio
-# For PipeWire (modern default):
-sudo pacman -S pipewire-pulse
-```
-
-### Python dependencies not found
-```bash
-# Ubuntu/Debian
-sudo apt install python3-gi gir1.2-appindicator3-0.1
-
-# Fedora
-sudo dnf install python3-gobject libappindicator-gtk3
-
-# Arch
-sudo pacman -S python-gobject libappindicator-gtk3
-```
-
-### Notifications don't work
-```bash
-# Ubuntu/Debian
-sudo apt install libnotify-bin
-
-# Fedora
-sudo dnf install libnotify
-
-# Arch
-sudo pacman -S libnotify
-```
-
-### Audio doesn't switch
-- Check if PulseAudio/PipeWire is running: `pactl info`
-- List devices: `pactl list short sinks` and `pactl list short sources`
-- Reconfigure: `python3 ~/.local/share/audio_toggle/audio_toggle_linux.py --configure`
+For server issues, start with `pactl info`. On PipeWire check that
+`pipewire-pulse` is running in your user session. On GNOME check the indicator
+extension. Unexpected instance-lock errors stop startup rather than allowing
+multiple trays. Persistent lock files are intentional: they are never unlinked
+while another process might hold their inode.
 
 ## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pechavarriaa/WindowsAudioProfiles/main/uninstall_linux.sh | bash
+bash "$HOME/.local/share/audio_toggle/uninstall_linux.sh"
 ```
 
-Or if you have the uninstall script locally:
+Uninstall and upgrade inspect same-user `/proc` identities, recognize Python
+interpreter options and relative script paths, use PID handles to avoid PID
+reuse, and wait for the exact installation's processes to stop before modifying
+files. They do not use broad `pkill -f`. Linux pidfd support is required for
+automated shutdown; if it is unavailable or shutdown times out, quit Audio Toggle
+manually and retry. There is no forced kill during a routing operation.
+Preferences are kept unless removal is explicitly confirmed. Lock inodes and
+unrecognized installation files are preserved.
+
+## Development
+
 ```bash
-bash uninstall_linux.sh
+python3 -m unittest discover -s tests -t . -v
 ```
 
-## How It Works
+The standard-library suite uses simulated endpoints and does not change host
+audio. Linux CI additionally starts an **owned private PulseAudio server** with
+null sinks/remapped test microphones, verifies real playback/recording stream
+moves, and tests GTK startup, desktop entries, upgrade, and targeted shutdown
+under Xvfb. It never connects to the host audio server.
 
-The application uses:
-- **PyGObject (python3-gi)** - Python bindings for GTK
-- **AppIndicator3** - System tray icon library
-- **pactl** - PulseAudio/PipeWire control utility
-- **libnotify** - Desktop notifications
-- **systemd/XDG autostart** - Auto-start on login
+To run those native tests on a disposable Linux environment with PulseAudio
+utilities, GTK/GI, AyatanaAppIndicator, Xvfb and desktop-file-utils installed:
 
-The app queries PulseAudio/PipeWire for the current default audio devices and switches between your configured devices based on the current state.
+```bash
+AUDIO_TOGGLE_NATIVE_TESTS=1 AUDIO_TOGGLE_NATIVE_GTK=1 \
+  xvfb-run -a /usr/bin/python3 -m unittest tests.test_linux_native -v
+```
 
-## Desktop Environment Compatibility
-
-| Desktop Environment | System Tray Support | Status |
-|---------------------|---------------------|---------|
-| KDE Plasma | Native | ✅ Works |
-| XFCE | Native | ✅ Works |
-| Cinnamon | Native | ✅ Works |
-| MATE | Native | ✅ Works |
-| LXDE/LXQt | Native | ✅ Works |
-| GNOME | Requires extension | ⚠️ Needs appindicator extension |
-| Budgie | Native | ✅ Works |
-| Deepin | Native | ✅ Works |
-
-For GNOME users: Install `gnome-shell-extension-appindicator` to enable system tray icons.
-
-## License
-
-MIT License - Free to use, modify, and distribute.
-
-## Contributing
-
-Feel free to fork and submit pull requests for:
-- Additional features
-- Improved error handling
-- Support for more desktop environments
-- Custom tray icons
-- Support for more than 2 device configurations
+Real Bluetooth/USB devices, desktop notification services, PipeWire policies,
+and individual meeting applications still need manual testing.
