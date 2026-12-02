@@ -37,24 +37,32 @@ CURRENT_DIR_SCRIPT="$(cd "$(dirname "$0")" && pwd)/$SCRIPT_NAME"
 
 LOCKFILE="$HOME/.config/audio_toggle/.audio_toggle.lock"
 
+if [[ "$OS" == "Linux" ]]; then
+    HELPER="$(dirname "$CURRENT_DIR_SCRIPT")/audio_toggle_linux_lifecycle.py"
+    if [[ ! -f "$HELPER" ]]; then
+        HELPER="$HOME/.local/share/audio_toggle/audio_toggle_linux_lifecycle.py"
+    fi
+    if [[ ! -f "$HELPER" ]]; then
+        echo "Safe shutdown helper is missing. Quit Audio Toggle manually; lock files were retained." >&2
+        exit 1
+    fi
+    echo "Stop verified Audio Toggle instances from this checkout and the standard installation?"
+    if ! read -r -p "Continue? [y/N]: " REPLY || [[ ! "$REPLY" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+        echo "Cancelled."
+        exit 0
+    fi
+    PYTHON="${AUDIO_TOGGLE_PYTHON:-python3}"
+    "$PYTHON" "$HELPER" --stop "$CURRENT_DIR_SCRIPT"
+    "$PYTHON" "$HELPER" --stop "$HOME/.local/share/audio_toggle/audio_toggle_linux.py"
+    echo "Verified instances stopped. Lock files retained; locks are released on process exit."
+    exit 0
+fi
+
 handle_lockfile() {
     if [ ! -f "$LOCKFILE" ]; then
         return
     fi
-    if [[ "$OS" == "macOS" ]]; then
-        echo -e "${GRAY}Lockfile retained; macOS releases the lock when the process exits.${NC}"
-        return
-    fi
-    if [[ "${1:-ask}" != "clean" ]]; then
-        echo -e "${YELLOW}Found lockfile at: $LOCKFILE${NC}"
-        read -p "Remove it? (y/n) " -n 1 -r
-        echo
-        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
-            return
-        fi
-    fi
-    rm -f "$LOCKFILE"
-    echo -e "${GREEN}✓ Lockfile removed${NC}"
+    echo -e "${GRAY}Lockfile retained; $OS releases the lock when the process exits.${NC}"
 }
 
 extract_python_script() {

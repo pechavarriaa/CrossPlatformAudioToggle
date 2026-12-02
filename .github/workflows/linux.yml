@@ -1,0 +1,38 @@
+name: Linux
+on:
+  push:
+    paths: ["**/*.py", "*linux.sh", ".github/workflows/linux.yml"]
+  pull_request:
+    paths: ["**/*.py", "*linux.sh", ".github/workflows/linux.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m unittest discover -s tests -t . -v
+      - name: Check Linux Python and shell syntax
+        run: |
+          python -m py_compile audio_toggle_linux.py audio_toggle_linux_core.py audio_toggle_linux_lifecycle.py
+          for script in install_linux.sh uninstall_linux.sh; do bash -n "$script"; done
+  private-pulseaudio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install native test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils python3-gi gir1.2-gtk-3.0 gir1.2-ayatanaappindicator3-0.1 desktop-file-utils xvfb xauth
+      - name: Test private audio server, active streams, GTK startup, and lifecycle
+        env:
+          AUDIO_TOGGLE_NATIVE_TESTS: "1"
+          AUDIO_TOGGLE_NATIVE_GTK: "1"
+        run: xvfb-run -a /usr/bin/python3 -m unittest tests.test_linux_native -v

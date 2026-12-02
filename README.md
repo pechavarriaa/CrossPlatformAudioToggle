@@ -55,13 +55,15 @@ curl -fsSL https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioTogg
 - **[Full macOS Documentation →](README_MAC.md)**
 
 ### Linux
-- **Technology**: Python 3 with GTK3 and AppIndicator3
+- **Technology**: Python 3 with GTK3 and AyatanaAppIndicator3 (AppIndicator3 fallback)
 - **Audio API**: pactl (PulseAudio/PipeWire compatible)
 - **System Tray**: AppIndicator3 (works on most desktop environments)
-- **Requirements**: Python 3.6+, PulseAudio or PipeWire
+- **Requirements**: Python 3.10+, PulseAudio or PipeWire with its PulseAudio compatibility service
 - **Auto-Start**: XDG autostart
 - **Supported Distros**: Ubuntu, Debian, Fedora, RHEL, Arch, Manjaro, openSUSE
 - **Desktop Environments**: KDE, XFCE, Cinnamon, MATE, Budgie (GNOME requires extension)
+- **Routing**: Stable endpoint names, optional microphones, verified defaults and rollback, headless CLI
+- **Active app audio**: Separate opt-in playback and recording stream movement; disabled by default
 - **[Full Linux Documentation →](README_LINUX.md)**
 
 ## How It Works
