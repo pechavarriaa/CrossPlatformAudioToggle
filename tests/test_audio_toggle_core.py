@@ -1,6 +1,8 @@
 import json
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -8,7 +10,7 @@ from unittest.mock import patch
 from audio_toggle_core import (
     AudioError, AudioRouter, AudioSource, Device, Profile, choose_profile,
     parse_devices, profiles_from_config, read_config, resolve_audio_source,
-    resolve_device, write_config,
+    resolve_device, update_config, write_config,
 )
 
 
@@ -173,6 +175,83 @@ class ProfileTests(unittest.TestCase):
                     write_config({"replacement": True}, path)
             self.assertEqual(read_config(path), configuration())
             self.assertEqual(list(path.parent.iterdir()), [path])
+
+
+class ConfigurationUpdateTests(unittest.TestCase):
+    def test_invalid_fresh_config_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text('{"broken"', encoding="utf-8")
+            with self.assertRaises(AudioError):
+                update_config({"managed_apps": {}}, path)
+            self.assertEqual(path.read_text(encoding="utf-8"), '{"broken"')
+
+    def test_failed_validation_does_not_save_and_releases_the_save_lock(self):
+        def reject(config):
+            raise AudioError("Invalid app settings")
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            write_config({"untouched": True}, path)
+            with self.assertRaisesRegex(AudioError, "Invalid app settings"):
+                update_config({"managed_apps": {}}, path, validator=reject)
+            self.assertEqual(read_config(path), {"untouched": True})
+            update_config({"saved": True}, path, lock_timeout=0)
+            self.assertEqual(read_config(path), {"untouched": True, "saved": True})
+
+    def test_simultaneous_processes_merge_instead_of_losing_each_others_updates(self):
+        worker = """
+import sys
+import time
+from pathlib import Path
+root, path, key, ready, start = sys.argv[1:]
+sys.path.insert(0, root)
+import audio_toggle_core as core
+read = core.read_config
+def slow_read(path):
+    config = read(path)
+    time.sleep(0.2)
+    return config
+core.read_config = slow_read
+Path(ready).touch()
+deadline = time.monotonic() + 10
+while not Path(start).exists():
+    if time.monotonic() >= deadline:
+        raise RuntimeError("Parent did not release save barrier")
+    time.sleep(0.01)
+core.update_config({key: True}, path)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            start = Path(directory) / "start"
+            write_config({"existing": True}, path)
+            processes, ready_files = [], []
+            try:
+                for key in ("profiles_saved", "apps_saved"):
+                    ready = Path(directory) / key
+                    ready_files.append(ready)
+                    processes.append(subprocess.Popen(
+                        [sys.executable, "-c", worker, str(Path(__file__).resolve().parents[1]),
+                         str(path), key, str(ready), str(start)],
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    ))
+                deadline = time.monotonic() + 10
+                while not all(ready.exists() for ready in ready_files):
+                    self.assertTrue(all(process.poll() is None for process in processes))
+                    self.assertLess(time.monotonic(), deadline, "Child processes did not reach save barrier")
+                    time.sleep(0.01)
+                start.touch()
+                for process in processes:
+                    output, error = process.communicate(timeout=10)
+                    self.assertEqual(process.returncode, 0, output + error)
+            finally:
+                for process in processes:
+                    if process.poll() is None:
+                        process.kill()
+                    process.communicate()
+            self.assertEqual(read_config(path), {
+                "existing": True, "profiles_saved": True, "apps_saved": True,
+            })
 
 
 class RoutingTests(unittest.TestCase):

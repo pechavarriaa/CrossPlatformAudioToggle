@@ -13,7 +13,7 @@ from pathlib import Path
 
 from audio_toggle_core import (
     CONFIG_DIR, CONFIG_FILE, AudioError, AudioRouter, AudioSource, Profile,
-    read_config, write_config,
+    read_config, update_config,
 )
 from audio_toggle_apps import SUPPORTED_APPS, managed_app_settings, sync_managed_apps
 
@@ -154,6 +154,10 @@ class AudioToggle(rumps.App):
         self._worker_active = False
         self._toggle_item.title = "Toggle Audio"
         if self._quit_requested:
+            if error is not None:
+                print(f"Audio Toggle: {error}", flush=True)
+            elif result is not None:
+                print(f"{result[0]}: {result[1]}", flush=True)
             rumps.quit_application()
             return
         if error is not None:
@@ -305,8 +309,7 @@ def configure_interactive():
         print("  [-] Leave microphone unchanged (also the default for blank input)")
         print("\nTip: use AirPods output with a Mac/USB microphone to avoid Bluetooth microphone mode.")
         print("Enter q at a device prompt to cancel.\n")
-        config = read_config()
-        config["schema_version"] = 2
+        config = {"schema_version": 2}
         for number, output_key, input_key in (
             (1, "speaker_device", "speaker_input"),
             (2, "headset_output", "headset_input"),
@@ -330,7 +333,7 @@ def configure_interactive():
         print("\nSave this configuration? (Y/n): ", end="", flush=True)
         if read_input_line(tty_file).lower() == "n":
             raise ConfigurationCancelled()
-        write_config(config)
+        update_config(config)
         print(f"\nConfiguration saved to {CONFIG_FILE}. The running app reloads it on the next toggle.")
         return 0
     except (ConfigurationCancelled, KeyboardInterrupt):
@@ -363,6 +366,7 @@ def configure_apps_interactive():
         print("It can bring Settings to the front and requires Privacy & Security > Accessibility.")
         print("Only already-running apps are managed. Unsupported layouts produce a warning.")
         print("Other apps remain unmanaged until a dedicated adapter is available.\n")
+        changes = {}
         for app_id, app_name in SUPPORTED_APPS.items():
             options = settings.get(app_id, {})
             if not isinstance(options, dict) or not isinstance(options.get("enabled", False), bool):
@@ -376,9 +380,8 @@ def configure_apps_interactive():
                 raise AudioError("Please enter y or n.")
             if answer:
                 enabled = answer in ("y", "yes")
-            settings[app_id] = {**options, "enabled": enabled}
-        managed_app_settings(config)
-        write_config(config)
+            changes[app_id] = {"enabled": enabled}
+        update_config({"managed_apps": changes}, validator=managed_app_settings)
         print("\nApp management saved. Use 'Sync Managed Apps Now' to align with current macOS devices,")
         print("or 'Toggle Audio' to apply the next profile. Disable an app here to stop future automation.")
         return 0

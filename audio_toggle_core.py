@@ -1,11 +1,13 @@
 """Audio routing and configuration shared by the macOS UI and CLI."""
 
+import errno
 import json
 import os
 import shutil
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -66,6 +68,70 @@ def write_config(config, path=CONFIG_FILE):
     finally:
         if temporary is not None and temporary.exists():
             temporary.unlink()
+
+
+@contextmanager
+def _config_lock(path, timeout):
+    # Keep one inode so concurrent saves always contend on the same lock.
+    with path.with_name(f".{path.name}.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0, os.SEEK_END)
+            if lock.tell() == 0:
+                lock.write(b"\0")
+                lock.flush()
+
+            def acquire():
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+
+            def release():
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            def acquire():
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def release():
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                acquire()
+                break
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise AudioError("Another configuration save is in progress. Please retry.") from error
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            release()
+
+
+def update_config(changes, path=CONFIG_FILE, validator=None, lock_timeout=5):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def merge(current, updates):
+        for key, value in updates.items():
+            if isinstance(value, dict) and isinstance(current.get(key), dict):
+                merge(current[key], value)
+            else:
+                current[key] = value
+
+    with _config_lock(path, lock_timeout):
+        current = read_config(path)
+        merge(current, changes)
+        if validator is not None:
+            validator(current)
+        write_config(current, path)
+    return current
 
 
 def _reference(value):
