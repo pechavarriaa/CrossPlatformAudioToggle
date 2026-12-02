@@ -54,6 +54,10 @@ reconfigure when the actual symbolic name changes.
 Settings live in `~/.config/audio_toggle/config.json`. Wizards preserve unrelated
 fields; saves merge edited fields against the latest file under a lock and
 replace JSON atomically. Every operation reloads settings.
+Routing transactions across all configuration paths share a per-user lock in the
+system account home's `.cache/audio_toggle` directory (not the selected config
+directory or an overridden `HOME`). This conservatively serializes the user's
+audio operations, including operations on different audio servers.
 
 ## Verified defaults and active app audio
 
@@ -145,6 +149,9 @@ automated shutdown; if it is unavailable or shutdown times out, quit Audio Toggl
 manually and retry. There is no forced kill during a routing operation.
 Preferences are kept unless removal is explicitly confirmed. Lock inodes and
 unrecognized installation files are preserved.
+The checkout's `stop_all_instances.sh` uses the same verified Linux lifecycle
+helper for the standard installation and current checkout, waits for shutdown,
+and never unlinks instance-lock files.
 
 ## Development
 

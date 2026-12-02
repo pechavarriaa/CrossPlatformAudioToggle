@@ -289,6 +289,60 @@ class LinuxConfigurationTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "I/O failure"):
                     InstanceLock(Path(directory) / ".lock").acquire()
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux flock")
+    def test_routing_transactions_from_different_config_directories_contend(self):
+        held, release, attempted = threading.Event(), threading.Event(), threading.Event()
+        errors, acquisitions = [], []
+        original_acquire = InstanceLock.acquire
+
+        def acquire(lock):
+            owned = original_acquire(lock)
+            if threading.current_thread().name == "second-config":
+                acquisitions.append(owned)
+                attempted.set()
+            return owned
+
+        def first_operation(config):
+            held.set()
+            if not release.wait(5):
+                raise RuntimeError("The test did not release its first transaction")
+            return config
+
+        def run(router, path):
+            try:
+                toggle_from_file(router, path)
+            except Exception as error:
+                errors.append(error)
+
+        first, second = Mock(), Mock()
+        first.toggle.side_effect = first_operation
+        with tempfile.TemporaryDirectory() as directory:
+            first_path = Path(directory) / "first" / "config.json"
+            second_path = Path(directory) / "second" / "config.json"
+            write_config({"owner": "first"}, first_path)
+            write_config({"owner": "second"}, second_path)
+            threads = [
+                threading.Thread(target=run, args=(first, first_path)),
+                threading.Thread(target=run, args=(second, second_path), name="second-config"),
+            ]
+            with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=directory)):
+                with patch.object(InstanceLock, "acquire", acquire):
+                    threads[0].start()
+                    try:
+                        self.assertTrue(held.wait(2))
+                        threads[1].start()
+                        self.assertTrue(attempted.wait(2))
+                        self.assertFalse(acquisitions[0], "Different configurations acquired different routing locks")
+                        second.toggle.assert_not_called()
+                    finally:
+                        release.set()
+                        for thread in threads:
+                            if thread.ident is not None:
+                                thread.join(5)
+        self.assertEqual(errors, [])
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        second.toggle.assert_called_once_with({"owner": "second"})
+
     def test_deferred_exit_retains_operation_result_without_notification(self):
         app = AudioToggle.__new__(AudioToggle)
         app.actions = []

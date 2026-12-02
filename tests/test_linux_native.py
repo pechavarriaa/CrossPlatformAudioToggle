@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from audio_toggle_core import read_config, write_config
-from audio_toggle_linux_core import LinuxRouter, PulseAudioSource
+from audio_toggle_linux_core import InstanceLock, LinuxRouter, PulseAudioSource, routing_lock
 from audio_toggle_linux_lifecycle import process_identity, stop_installation
 
 
@@ -110,8 +110,9 @@ class PrivatePulseAudioTests(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=5)
-            if process.stdin:
-                process.stdin.close()
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream:
+                    stream.close()
         self.addCleanup(cleanup)
         return process
 
@@ -257,6 +258,81 @@ class PrivatePulseAudioTests(unittest.TestCase):
         process.wait(timeout=5)
         self.assertIsNotNone(process.poll())
         self.assertIsNone(other.poll())
+
+    def test_cli_with_a_custom_config_waits_for_the_shared_routing_lock(self):
+        directory = self.directory / "another-config-directory"
+        directory.mkdir()
+        config = directory / "config.json"
+        write_config(self.configuration(), config)
+        arguments = [sys.executable, str(ROOT / "audio_toggle_linux.py"), "--toggle", "--config", str(config)]
+        with routing_lock():
+            result = subprocess.run(
+                arguments, env=self.environment, text=True, capture_output=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("Another audio operation", result.stderr)
+            self.assertEqual(self.source.current("output").uid, "toggle_desktop")
+        result = subprocess.run(
+            arguments, env=self.environment, text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.source.current("output").uid, "toggle_headset")
+
+    def test_stop_helper_retains_the_live_lock_inode_and_waits_for_shutdown(self):
+        home = self.directory / "stop-helper-home"
+        installed = home / ".local" / "share" / "audio_toggle" / "audio_toggle_linux.py"
+        installed.parent.mkdir(parents=True)
+        lock_path = home / ".config" / "audio_toggle" / ".audio_toggle.lock"
+        signaled, release = home / "signaled", home / "release"
+        installed.write_text(
+            "import signal, sys, time\n"
+            f"sys.path.insert(0, {str(ROOT)!r})\n"
+            "from audio_toggle_linux_core import InstanceLock\n"
+            "from pathlib import Path\n"
+            "AUDIO_TOGGLE_ID = 'AudioToggle-pechavarriaa-CrossPlatformAudioToggle-v1.0'\n"
+            f"lock = InstanceLock({str(lock_path)!r})\n"
+            "assert lock.acquire()\n"
+            "def quit(*args):\n"
+            f"    Path({str(signaled)!r}).touch()\n"
+            "    deadline = time.monotonic() + 8\n"
+            f"    while not Path({str(release)!r}).exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.02)\n"
+            "    lock.release()\n"
+            "    sys.exit(0)\n"
+            "signal.signal(signal.SIGTERM, quit)\n"
+            "print('ready', flush=True)\n"
+            "while True: time.sleep(0.1)\n"
+        )
+        process = self.owned_process(
+            [sys.executable, str(installed)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.assertEqual(process.stdout.readline().strip(), b"ready")
+        inode = lock_path.stat().st_ino
+        helper = subprocess.Popen(
+            ["bash", str(ROOT / "stop_all_instances.sh")],
+            env={**self.environment, "HOME": str(home), "AUDIO_TOGGLE_PYTHON": sys.executable},
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(lambda: self.stop_owned_tray(helper))
+        self.addCleanup(release.touch)
+        helper.stdin.write("y\n")
+        helper.stdin.flush()
+        try:
+            self.wait_for(signaled.exists, "The stop helper did not signal the verified installed process")
+            self.assertIsNone(helper.poll(), "The helper returned before the process finished")
+            self.assertEqual(lock_path.stat().st_ino, inode)
+            contender = InstanceLock(lock_path)
+            self.addCleanup(contender.release)
+            self.assertFalse(contender.acquire())
+        finally:
+            release.touch()
+        stdout, stderr = helper.communicate(timeout=15)
+        self.assertEqual(helper.returncode, 0, stdout + stderr)
+        process.wait(timeout=5)
+        self.assertEqual(process.returncode, 0)
+        self.assertEqual(lock_path.stat().st_ino, inode)
+        self.assertTrue(contender.acquire())
+        contender.release()
 
 
 if __name__ == "__main__":

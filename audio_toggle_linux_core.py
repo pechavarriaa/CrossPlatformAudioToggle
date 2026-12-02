@@ -263,8 +263,13 @@ class InstanceLock:
 
 
 @contextmanager
-def routing_lock(config_path):
-    lock = InstanceLock(Path(config_path).parent / ".audio_toggle.operation.lock")
+def routing_lock():
+    import pwd
+    try:
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError as error:
+        raise AudioError("Cannot determine the account home for the shared routing lock.") from error
+    lock = InstanceLock(home / ".cache" / "audio_toggle" / ".audio_toggle.operation.lock")
     deadline = time.monotonic() + 5
     while not lock.acquire():
         if time.monotonic() >= deadline:
@@ -277,7 +282,7 @@ def routing_lock(config_path):
 
 
 def toggle_from_file(router, path):
-    with routing_lock(path):
+    with routing_lock():
         return router.toggle(read_config(path))
 
 
