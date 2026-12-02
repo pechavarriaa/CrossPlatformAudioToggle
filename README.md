@@ -45,9 +45,10 @@ curl -fsSL https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioTogg
 - **Technology**: Python 3 with rumps (menu bar library)
 - **Audio API**: SwitchAudioSource CLI (CoreAudio wrapper)
 - **Menu Bar**: Native macOS menu bar icon (🔊)
-- **Requirements**: macOS 10.14+, Python 3.7+, Homebrew
+- **Requirements**: Homebrew-supported macOS (currently 15+); native Apple Silicon supported
 - **Auto-Start**: LaunchAgents
-- **Dependencies**: Automatically installed (SwitchAudioSource, rumps)
+- **Dependencies**: Automatically installed (Python 3.13 in an isolated environment, SwitchAudioSource, rumps, PyObjC)
+- **App-specific audio**: Optional experimental Teams device-settings management; disabled by default and requires macOS Accessibility permission
 - **[Full macOS Documentation →](README_MAC.md)**
 
 ### Linux
@@ -73,6 +74,10 @@ The application allows you to configure two audio profiles:
    - Input: Your webcam or secondary microphone
 
 With a single click, toggle between these two configurations - both output and input devices switch automatically.
+
+On macOS, microphones can instead be left unchanged for output-only profiles.
+The macOS labels are Profile 1 (Desktop) and Profile 2 (Headset); profiles can
+share an output when their microphone settings differ.
 
 ![Description](https://github.com/user-attachments/assets/92e64a56-dd6f-449e-a71c-be7ed4fba41c)
 

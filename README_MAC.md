@@ -1,199 +1,270 @@
-# Audio Toggle for macOS - Menu Bar Application
+# Audio Toggle for macOS
 
-A lightweight Python application that adds a **menu bar icon** to quickly toggle between audio devices on macOS. Switch between headphones and speakers with a single click.
+A menu bar application for switching between two output/microphone profiles.
+Microphones are optional, so speaker-only Mac mini/Studio setups work too.
 
-## Quick Install
+## Install
 
-Run this in Terminal:
+Run in a native Terminal session:
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pechavarriaa/WindowsAudioProfiles/main/install_mac.sh | bash
+curl -fsSL https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioToggle/main/install_mac.sh | bash
 ```
 
-The installer will:
-1. Install required dependencies (Homebrew, Python, SwitchAudioSource)
-2. Install the Audio Toggle application
-3. Show your available audio devices
-4. Let you configure your preferred devices
-5. Set up auto-start on login
+Or install from a complete checkout, including unreleased changes:
 
-## Features
-
-- **One-Click Audio Switching** - Click the menu bar icon to instantly switch between audio configurations
-- **Menu Bar Integration** - Runs silently in the background with a convenient menu bar icon (🔊)
-- **Native Notifications** - Visual feedback showing which audio device is now active
-- **Auto-Start** - Automatically starts when you log in
-- **Lightweight** - Minimal resource usage, written in Python
-- **Customizable** - Easily configure your own audio device names
-
-## Use Cases
-
-- Switch between gaming headset and desktop speakers
-- Toggle between work headphones and meeting speakerphone
-- Quick audio output switching for streaming/recording
-- Accessibility: avoid digging through macOS Sound settings
-
-## Requirements
-
-- macOS 10.14 (Mojave) or later
-- Python 3.7 or later (pre-installed on modern macOS)
-- Homebrew (automatically installed by installer)
-- SwitchAudioSource (automatically installed by installer)
-
-## Manual Installation
-
-If you prefer to install manually:
-
-1. **Install Homebrew** (if not already installed):
-   ```bash
-   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-   ```
-
-2. **Install SwitchAudioSource**:
-   ```bash
-   brew install switchaudio-osx
-   ```
-
-3. **Install Python dependencies**:
-   ```bash
-   pip3 install --user rumps pyobjc-framework-Cocoa
-   ```
-
-4. **Download the script**:
-   ```bash
-   mkdir -p ~/.local/share/audio_toggle
-   curl -fsSL https://raw.githubusercontent.com/pechavarriaa/WindowsAudioProfiles/main/audio_toggle_mac.py -o ~/.local/share/audio_toggle/audio_toggle_mac.py
-   chmod +x ~/.local/share/audio_toggle/audio_toggle_mac.py
-   ```
-
-5. **Configure your devices**:
-   ```bash
-   python3 ~/.local/share/audio_toggle/audio_toggle_mac.py --configure
-   ```
-
-6. **Run the app**:
-   ```bash
-   python3 ~/.local/share/audio_toggle/audio_toggle_mac.py &
-   ```
-
-## Usage
-
-### Menu Bar Mode (Recommended)
-After installation, the app appears in the menu bar (🔊 icon):
-- **Click icon**: Opens menu with options
-- **Select "Toggle Audio"**: Switch between audio configurations
-- **Select "Configure Devices..."**: Reconfigure your audio devices
-- **Select "Quit"**: Exit the application
-
-### Configuration
-
-The application switches between two audio configurations:
-
-**Profile 1:**
-- Output: Your primary output (e.g., Speakers/Monitor)
-- Input: Your primary input (e.g., Webcam/Stand microphone)
-
-**Profile 2:**
-- Output: Your secondary output (e.g., Headset)
-- Input: Your secondary input (e.g., Headset microphone)
-
-To reconfigure at any time:
 ```bash
-python3 ~/.local/share/audio_toggle/audio_toggle_mac.py --configure
+git clone https://github.com/pechavarriaa/CrossPlatformAudioToggle.git
+cd CrossPlatformAudioToggle
+bash install_mac.sh
 ```
 
-Or use the "Configure Devices..." option from the menu bar menu.
+The installer installs Homebrew if necessary, Homebrew Python 3.13, and
+`switchaudio-osx`. It creates an isolated Python environment under
+`~/.local/share/audio_toggle/.venv`, installs the pinned dependencies from
+`requirements-mac.txt`, offers device configuration, and starts a per-user
+LaunchAgent. It does not modify system Python or use `--break-system-packages`.
 
-## Auto-Start with macOS
+Installation, login startup, and menu-driven configuration all use the same
+virtual-environment interpreter. Rerunning the installer repairs that environment
+after a Homebrew Python upgrade. Existing device preferences are retained unless
+you save a replacement configuration.
 
-The installer automatically sets up auto-start using LaunchAgents. If you installed manually and want to enable auto-start:
+## Requirements and Apple Silicon
 
-1. Create a plist file at `~/Library/LaunchAgents/com.pechavarriaa.audiotoggle.plist` with the following content:
+- The automatic installer follows [Homebrew's supported macOS requirements](https://docs.brew.sh/Installation#macos-requirements)
+  (currently macOS 15 or newer). Python is installed explicitly, not assumed to be
+  included with macOS.
+- Apple Silicon uses native `arm64` Python and Homebrew. If Terminal is running
+  under Rosetta, disable **Open using Rosetta** for Terminal and rerun installation.
+- The source requires Python 3.11 or newer. The installer uses Python 3.13 for a
+  consistent dependency environment; older Python 3.7-3.10 installations should
+  rerun the installer.
+- M1, M2, M3, M4, M5, and M6 do not need separate code paths. Compatibility depends
+  on the architecture, macOS release, audio driver, and connected devices.
+  Listing a chip here is not a claim of hardware certification.
+- CI is configured for native arm64 macOS 15 and 26 runners. This does not replace
+  physical device testing on every chip generation.
 
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.pechavarriaa.audiotoggle</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/usr/bin/python3</string>
-        <string>/Users/YOUR_USERNAME/.local/share/audio_toggle/audio_toggle_mac.py</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-</dict>
-</plist>
-```
+## Usage and profiles
 
-2. Load the LaunchAgent:
+Click the menu bar icon, then **Toggle Audio**. The latest result is also visible
+in the menu, even if macOS notifications are unavailable.
+
+Choose **Configure Devices...** to open an interactive Terminal window, or run:
+
 ```bash
-launchctl load ~/Library/LaunchAgents/com.pechavarriaa.audiotoggle.plist
+"$HOME/.local/share/audio_toggle/.venv/bin/python" \
+  "$HOME/.local/share/audio_toggle/audio_toggle_mac.py" --configure
 ```
 
-## Troubleshooting
+Configuration lists device names and UIDs:
 
-### "SwitchAudioSource not found" error
+- Select each output by number.
+- Select each microphone by letter or number. Enter a blank line or `-` to
+  **leave the microphone unchanged**.
+- Choose whether system alert sounds should follow the selected output. Existing
+  configurations keep the previous behavior of switching alert sounds.
+- Press Enter at the save prompt to save, or enter `n` to cancel.
+
+Profile 1 is labeled Desktop and Profile 2 Headset, but either can use any device.
+Profiles may share an output if they use different microphone settings. Identical
+profiles cannot meaningfully toggle and produce a configuration error.
+
+For AirPods or other Bluetooth headphones, try a headset-output profile with a
+Mac/USB microphone. Using a Bluetooth headset's microphone can reduce playback
+quality while the microphone is active; see [Apple's explanation](https://support.apple.com/en-us/102217).
+Choosing a different default microphone does not override an application's
+explicitly selected microphone.
+
+## Device identity and failure recovery
+
+Preferences are stored in `~/.config/audio_toggle/config.json`. New configurations
+save exact device UIDs instead of relying on display names or transient numeric
+IDs. Existing name-based preferences remain readable; reconfigure to migrate to
+UIDs, especially if multiple devices have the same name.
+
+Every toggle refreshes device availability, including after sleep/wake, Bluetooth
+reconnection, or a dock change. The app does not automatically connect Bluetooth
+devices, restore profiles on wake, or poll devices continuously.
+
+The app validates the target devices before changing routes, verifies the result,
+and attempts to restore the previous routes if switching fails. If a device
+disconnects during recovery, the error explicitly says that routing could not be
+fully restored. Reconnect the device and retry or choose a route in macOS Sound
+settings.
+
+`switch_system_audio` controls macOS system/alert sounds, not an application's
+custom communication-device setting. Unmanaged apps must use **System Default**
+for input/output changes to follow macOS defaults. Opt-in app management is
+described below.
+
+## Manage app-specific audio (experimental)
+
+Choose **Manage App Audio...**, or run:
+
 ```bash
-brew install switchaudio-osx
+"$HOME/.local/share/audio_toggle/.venv/bin/python" \
+  "$HOME/.local/share/audio_toggle/audio_toggle_mac.py" --configure-apps
 ```
 
-### "rumps not found" error
+Enable **Microsoft Teams** explicitly; the default is off. After a successful
+system profile switch, Audio Toggle attempts to select that profile's speaker
+and microphone in Teams' own **Settings > Devices** controls, including when
+Teams has a custom setup rather than following the system default. A profile
+with an unchanged microphone does not intentionally select a different Teams
+microphone.
+
+**Sync Managed Apps Now** aligns enabled apps with the current macOS output and
+microphone without toggling or changing system routes. Use it after starting
+Teams or granting permission. Unlike an output-only profile toggle, this explicit
+action synchronizes the current default microphone too, if one is available.
+
+Important limitations:
+
+- Teams management uses macOS Accessibility UI automation, **not a supported
+  Microsoft routing API**. It is experimental and needs validation against your
+  installed Teams version before relying on it in meetings. Microsoft documents
+  the [device settings UI](https://support.microsoft.com/en-us/teams/notifications-settings/manage-your-device-settings-in-microsoft-teams),
+  not this adapter.
+- Grant the Audio Toggle Python executable (or the launcher macOS identifies)
+  access in **System Settings > Privacy & Security > Accessibility** when
+  prompted. Rerun the installer to add the native Accessibility dependencies.
+  Normal system-only toggling does not request this permission.
+- Only an already-running Teams client is touched; the adapter never launches
+  or restarts Teams. An app started later is synchronized on the next toggle or
+  manual sync, not by a background watcher.
+- It may briefly bring Teams Settings to the front. It restores the previous
+  foreground app only if you have not switched to another app in the meantime.
+  It does not close your windows, change mute state, or edit private app files.
+- The adapter requires uniquely identifiable Settings/Devices controls and exact,
+  unique device labels. Unknown layouts, missing devices, denied permissions,
+  duplicate names, or unverified selections produce warnings rather than a false
+  success. If automatic navigation is unavailable, open **Settings > Devices**
+  in Teams before retrying.
+- Verification concerns the selected **settings**, not actual audio transmission
+  or an application's meeting-specific overrides. Check your meeting's device
+  settings when necessary.
+- App synchronization runs after system routing succeeds. If it fails, the new
+  **system route remains selected**, and the menu/notification says the app needs
+  attention. The adapter attempts to restore its prior app selections after
+  partial failure; on timeout or failed recovery, inspect Teams manually.
+- Only Teams currently has an adapter. Zoom, Discord, browser tabs, and other apps
+  remain unmanaged; enabling an unknown adapter is rejected. Each additional app
+  needs its own verified adapter rather than assuming a universal routing API.
+
+If Teams uses different device names or localized control labels, merge optional
+overrides into your existing `config.json` (do not replace your device profiles):
+
+```json
+{
+  "managed_apps": {
+    "teams": {
+      "enabled": true,
+      "device_names": {
+        "your-saved-output-uid": "Exact speaker label shown in Teams"
+      },
+      "labels": {
+        "settings": "Settings",
+        "devices": "Devices",
+        "speaker": "Speaker",
+        "microphone": "Microphone"
+      }
+    }
+  }
+}
+```
+
+`device_names` maps saved CoreAudio UIDs to exact app labels; the default is the
+CoreAudio device name. `labels` defaults to the English strings above. Overrides
+are plain data, never shell commands or executable scripts. Reconfiguring devices
+preserves app preferences and vice versa. Disable Teams in **Manage App Audio...**
+to stop future automation; disabling does not revert selections already made.
+
+## Startup and diagnostics
+
+The installer creates:
+
+```text
+~/Library/LaunchAgents/com.pechavarriaa.audiotoggle.plist
+```
+
+To restart the login service:
+
 ```bash
-pip3 install --user rumps pyobjc-framework-Cocoa
+launchctl bootout "gui/$(id -u)/com.pechavarriaa.audiotoggle"
+launchctl bootstrap "gui/$(id -u)" \
+  "$HOME/Library/LaunchAgents/com.pechavarriaa.audiotoggle.plist"
 ```
 
-### App doesn't appear in menu bar
-- Check if the app is running: `ps aux | grep audio_toggle`
-- Check logs: `cat ~/Library/Logs/audio_toggle_error.log`
-- Try running manually: `python3 ~/.local/share/audio_toggle/audio_toggle_mac.py`
+An error from `bootout` is expected if the service was not loaded. **Quit** waits
+for an in-progress operation to finish, then exits the current session without
+automatically relaunching the app.
 
-### Device not found
-Run the configuration again and make sure you select the correct device numbers:
+Check the executable and device discovery:
+
 ```bash
-python3 ~/.local/share/audio_toggle/audio_toggle_mac.py --configure
+"$HOME/.local/share/audio_toggle/.venv/bin/python" \
+  "$HOME/.local/share/audio_toggle/audio_toggle_mac.py" --check
 ```
 
-### Notifications not appearing
-If you don't see notifications when toggling audio:
+Logs are in `~/Library/Logs/audio_toggle.log` and
+`~/Library/Logs/audio_toggle_error.log`. The discovered SwitchAudioSource path is
+stored separately in `~/.config/audio_toggle/runtime.json`, so login startup does
+not depend on Terminal's PATH.
 
-1. **Check notification permissions**: Go to **System Settings** > **Notifications** > **Python** (or your terminal application) and ensure notifications are enabled.
+### Notifications or configuration do not open
 
-2. **Check Do Not Disturb**: Make sure Focus/Do Not Disturb mode is not blocking notifications.
+The menu's **Notifications** item shows permission status and help. Enable the
+Python/AudioToggle entry in **System Settings > Notifications**, and check Focus
+mode. Some Python distributions need an application bundle for notification
+delivery; the app retains menu/log feedback rather than failing to start.
 
-3. **Terminal permissions**: If running from Terminal, ensure Terminal has notification permissions in System Settings.
+The installer includes Cocoa, UserNotifications, and Accessibility-related
+wrappers at the same PyObjC version. Rerun it to repair missing dependencies.
+
+Menu-driven configuration may request permission to control Terminal under
+**System Settings > Privacy & Security > Automation**. If denied, use the explicit
+configuration command above. The app does not need Accessibility or microphone
+recording permission merely to change default device selections; opt-in Teams
+management separately requires Accessibility.
+
+### Single-instance protection
+
+Only one macOS copy runs at a time. The kernel releases its file lock on exit or
+crash. The `.audio_toggle.lock` file intentionally remains on disk; do not delete
+it while a copy is running. See [single-instance details](SINGLE_INSTANCE_PROTECTION.md).
 
 ## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pechavarriaa/WindowsAudioProfiles/main/uninstall_mac.sh | bash
+curl -fsSL https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioToggle/main/uninstall_mac.sh | bash
 ```
 
-Or if you have the uninstall script locally:
+Or run `bash uninstall_mac.sh` from the checkout. The uninstaller removes the app,
+virtual environment, and LaunchAgent, and asks whether to remove preferences.
+
+## Development
+
+Routing, mocked UI-boundary, and installer-plist tests use Python's standard
+library and do not require macOS or audio hardware:
+
 ```bash
-bash uninstall_mac.sh
+python -m unittest discover -s tests -t . -v
+bash -n install_mac.sh uninstall_mac.sh
 ```
 
-## How It Works
+The macOS CI jobs additionally install and import the actual native dependencies.
+Before a release, check login startup, notification permission, shared-output
+profiles, AirPods, USB interfaces, HDMI/Thunderbolt docks, unplug-during-switch
+recovery, and sleep/wake on physical Macs. Signed/notarized `.app` distribution is
+not included in this script-based installer.
 
-The application uses:
-- **rumps** - A Python library for creating macOS menu bar applications
-- **SwitchAudioSource** - A command-line utility to change audio devices on macOS
-- **CoreAudio** - macOS's native audio framework (accessed via SwitchAudioSource)
-- **PyObjC** - Python bindings for macOS Cocoa frameworks, used for native notifications
-- **LaunchAgents** - macOS's system for auto-starting applications
-
-The app queries the current default audio device and switches between your configured devices based on the current state.
+Managed-app coverage includes opt-in/out, UI selection/readback, ambiguous
+controls, recovery, deadlines, and foreground-app preservation using simulated
+Accessibility trees. Native CI also checks the no-running-Teams helper path.
+Live Teams device selection still requires a physical Mac/Teams acceptance check.
 
 ## License
 
-MIT License - Free to use, modify, and distribute.
-
-## Contributing
-
-Feel free to fork and submit pull requests for:
-- Additional features
-- Improved error handling
-- Custom menu bar icons
-- Support for more than 2 device configurations
+MIT License. See [LICENSE](LICENSE).

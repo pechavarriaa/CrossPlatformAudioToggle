@@ -1,37 +1,38 @@
 #!/usr/bin/env python3
-"""
-macOS Audio Device Toggle - Menu Bar Application
-Provides a menu bar icon to quickly toggle between audio devices on macOS.
-"""
+"""macOS Audio Device Toggle menu bar application."""
 
-# Unique identifier for this Audio Toggle installation
-AUDIO_TOGGLE_ID = "AudioToggle-pechavarriaa-CrossPlatformAudioToggle-v1.0"
-
-import subprocess
+import atexit
+import fcntl
 import json
 import os
+import shlex
+import subprocess
 import sys
-import fcntl
-import atexit
+import threading
 from pathlib import Path
+
+from audio_toggle_core import (
+    CONFIG_DIR, CONFIG_FILE, AudioError, AudioRouter, AudioSource, Profile,
+    read_config, write_config,
+)
+from audio_toggle_apps import SUPPORTED_APPS, managed_app_settings, sync_managed_apps
+
+
+AUDIO_TOGGLE_ID = "AudioToggle-pechavarriaa-CrossPlatformAudioToggle-v1.0"
 
 try:
     import rumps
-except ImportError:
-    print("Error: rumps library not found. Install with: pip3 install rumps")
-    sys.exit(1)
-
-try:
     from AppKit import NSApplication, NSApplicationActivationPolicyAccessory
+    from Foundation import NSBundle
+    from PyObjCTools.AppHelper import callAfter
 except ImportError:
-    print("Error: AppKit not found. Install with: pip3 install pyobjc-framework-Cocoa")
+    print("macOS dependencies are missing. Run install_mac.sh to repair the installation.")
     sys.exit(1)
 
 try:
     import UserNotifications
-    _UN_AVAILABLE = True
 except ImportError:
-    _UN_AVAILABLE = False
+    UserNotifications = None
 
 
 class AudioToggle(rumps.App):
@@ -41,246 +42,161 @@ class AudioToggle(rumps.App):
         if icon_path.exists():
             try:
                 from AppKit import NSImage
-                test_image = NSImage.alloc().initByReferencingFile_(str(icon_path))
-                if test_image and test_image.isValid():
-                    super(AudioToggle, self).__init__("AudioToggle", icon=str(icon_path), template=True, quit_button=None)
+                image = NSImage.alloc().initByReferencingFile_(str(icon_path))
+                if image and image.isValid():
+                    super().__init__("AudioToggle", icon=str(icon_path), template=True, quit_button=None)
                     icon_loaded = True
             except Exception:
                 pass
         if not icon_loaded:
-            super(AudioToggle, self).__init__("AudioToggle", title="🔊", quit_button=None)
-        self.config_file = Path.home() / ".config" / "audio_toggle" / "config.json"
-        self.lockfile_path = Path.home() / ".config" / "audio_toggle" / ".audio_toggle.lock"
+            super().__init__("AudioToggle", title="🔊", quit_button=None)
         self.lockfile = None
-
-        # Set up UNUserNotificationCenter and request permission
-        if _UN_AVAILABLE:
-            center = UserNotifications.UNUserNotificationCenter.currentNotificationCenter()
-            center.requestAuthorizationWithOptions_completionHandler_(
-                UserNotifications.UNAuthorizationOptionAlert | UserNotifications.UNAuthorizationOptionSound,
-                lambda granted, error: None
-            )
-            self._un_center = center
-
-        # Ensure lock directory exists
+        self.lockfile_path = CONFIG_DIR / ".audio_toggle.lock"
         self.lockfile_path.parent.mkdir(parents=True, exist_ok=True)
-
-        # Try to acquire lock
         if not self._acquire_lock():
             print("Audio Toggle is already running.")
             sys.exit(0)
-
-        self.load_config()
+        self.router = None
+        self._worker_active = False
+        self._quit_requested = False
+        self._un_center = None
+        self._notifications_allowed = False
+        self._toggle_item = rumps.MenuItem("Toggle Audio", callback=self.toggle_audio)
+        self._status_item = rumps.MenuItem("Ready")
+        self._notification_item = rumps.MenuItem(
+            "Notifications: checking...", callback=self.notification_help
+        )
         self.menu = [
-            rumps.MenuItem("Toggle Audio", callback=self.toggle_audio),
+            self._toggle_item,
+            self._status_item,
             rumps.separator,
             rumps.MenuItem("Configure Devices...", callback=self.configure_devices),
+            rumps.MenuItem("Manage App Audio...", callback=self.configure_apps),
+            rumps.MenuItem("Sync Managed Apps Now", callback=self.sync_apps),
+            self._notification_item,
             rumps.separator,
-            rumps.MenuItem("Quit", callback=self.quit_app)
+            rumps.MenuItem("Quit", callback=self.quit_app),
         ]
+        self._setup_notifications()
 
     def _acquire_lock(self):
-        """Acquire exclusive lock to prevent multiple instances"""
+        self.lockfile = self.lockfile_path.open("a+")
         try:
-            self.lockfile = open(self.lockfile_path, 'w')
             fcntl.flock(self.lockfile.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            # Write PID to lockfile
-            self.lockfile.write(str(os.getpid()))
-            self.lockfile.flush()
-            # Register cleanup
-            atexit.register(self._release_lock)
-            return True
-        except IOError:
-            # Lock already held by another process
+        except BlockingIOError:
+            self.lockfile.close()
+            self.lockfile = None
             return False
-        except Exception as e:
-            print(f"Warning: Could not acquire lock: {e}")
-            return True  # Continue anyway if lock fails
+        self.lockfile.seek(0)
+        self.lockfile.truncate()
+        self.lockfile.write(str(os.getpid()))
+        self.lockfile.flush()
+        atexit.register(self._release_lock)
+        return True
 
     def _release_lock(self):
-        """Release the lock file"""
-        try:
-            if self.lockfile:
-                fcntl.flock(self.lockfile.fileno(), fcntl.LOCK_UN)
-                self.lockfile.close()
-            if self.lockfile_path.exists():
-                self.lockfile_path.unlink()
-        except Exception:
-            pass  # Ignore errors during cleanup
+        if self.lockfile is not None:
+            fcntl.flock(self.lockfile.fileno(), fcntl.LOCK_UN)
+            self.lockfile.close()
+            self.lockfile = None
+        # Keep the inode in place so waiting processes cannot lock different files.
 
-    def load_config(self):
-        """Load device configuration from file"""
-        if self.config_file.exists():
+    def _setup_notifications(self):
+        try:
+            if UserNotifications is None or not NSBundle.mainBundle().bundleIdentifier():
+                self._notification_item.title = "Notifications: unavailable (click for help)"
+                return
+            self._un_center = UserNotifications.UNUserNotificationCenter.currentNotificationCenter()
+            self._un_center.requestAuthorizationWithOptions_completionHandler_(
+                UserNotifications.UNAuthorizationOptionAlert | UserNotifications.UNAuthorizationOptionSound,
+                lambda granted, error: callAfter(self._notification_permission, granted, error),
+            )
+        except Exception as error:
+            print(f"Notification setup failed: {error}")
+            self._un_center = None
+            self._notification_item.title = "Notifications: unavailable (click for help)"
+
+    def _notification_permission(self, granted, error):
+        self._notifications_allowed = bool(granted) and error is None
+        status = "enabled" if self._notifications_allowed else "disabled (click for help)"
+        self._notification_item.title = f"Notifications: {status}"
+        if error is not None:
+            print(f"Notification permission error: {error}")
+
+    def notification_help(self, _):
+        rumps.alert(
+            title="Audio Toggle Notifications",
+            message=(
+                "Enable notifications for Python or AudioToggle in System Settings > Notifications. "
+                "If unavailable, rerun install_mac.sh. Some Python distributions need an app bundle "
+                "for notification delivery. The menu always shows the latest result, and details "
+                "are written to ~/Library/Logs/audio_toggle.log."
+            ),
+        )
+
+    def _start_operation(self, operation):
+        if self._worker_active or self._quit_requested:
+            return
+        self._worker_active = True
+        self._toggle_item.title = "Working..."
+
+        def work():
             try:
-                with open(self.config_file, 'r') as f:
-                    config = json.load(f)
-                    self.speaker_device = config.get('speaker_device', '')
-                    self.headset_output = config.get('headset_output', '')
-                    self.speaker_input = config.get('speaker_input', '')
-                    self.headset_input = config.get('headset_input', '')
-            except Exception as e:
-                self.show_notification("Error", f"Failed to load config: {e}")
-                self.speaker_device = ''
-                self.headset_output = ''
-                self.speaker_input = ''
-                self.headset_input = ''
-        else:
-            self.speaker_device = ''
-            self.headset_output = ''
-            self.speaker_input = ''
-            self.headset_input = ''
+                result = operation()
+            except Exception as error:
+                callAfter(self._finish_operation, None, error)
+            else:
+                callAfter(self._finish_operation, result, None)
 
-    def get_short_device_name(self, device_name):
-        """
-        Simplify device names for display - matches Windows implementation
-        Extracts brand/model from parentheses and cleans up special characters
-        """
-        import re
+        threading.Thread(target=work, daemon=True).start()
 
-        # Extract content from parentheses if present
-        match = re.search(r'\(([^)]+)\)', device_name)
-        if match:
-            name = match.group(1)
-        else:
-            name = device_name
+    def _finish_operation(self, result, error):
+        self._worker_active = False
+        self._toggle_item.title = "Toggle Audio"
+        if self._quit_requested:
+            rumps.quit_application()
+            return
+        if error is not None:
+            self.show_notification("Audio Toggle", str(error))
+        elif result is not None:
+            self.show_notification(*result)
 
-        # Remove any remaining parentheses and their content (including partial ones)
-        name = re.sub(r'\([^)]*\)', '', name)   # Complete pairs like (R)
-        name = re.sub(r'\([^)]*$', '', name)    # Partial opening like (R
-        name = re.sub(r'\(', '', name)          # Any remaining (
-        name = re.sub(r'\)', '', name)          # Any remaining )
-        name = re.sub(r'\s+', ' ', name)        # Collapse multiple spaces
-        name = name.strip()
-
-        # Truncate if too long
-        if len(name) > 30:
-            name = name[:27] + "..."
-
-        return name
-
-    def save_config(self):
-        """Save device configuration to file"""
-        self.config_file.parent.mkdir(parents=True, exist_ok=True)
-        config = {
-            'speaker_device': self.speaker_device,
-            'headset_output': self.headset_output,
-            'speaker_input': self.speaker_input,
-            'headset_input': self.headset_input
-        }
-        with open(self.config_file, 'w') as f:
-            json.dump(config, f, indent=2)
-    
-    def get_audio_devices(self, device_type='output'):
-        """Get list of audio devices using /opt/homebrew/bin/SwitchAudioSource"""
-        try:
-            cmd = ['/opt/homebrew/bin/SwitchAudioSource', '-a', '-t', device_type]
-            result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-            devices = [line.strip() for line in result.stdout.split('\n') if line.strip()]
-            return devices
-        except subprocess.CalledProcessError:
-            self.show_notification("Error", "/opt/homebrew/bin/SwitchAudioSource not found. Please install it.")
-            return []
-        except Exception as e:
-            self.show_notification("Error", f"Failed to get devices: {e}")
-            return []
-    
-    def get_current_device(self, device_type='output'):
-        """Get current default audio device"""
-        try:
-            cmd = ['/opt/homebrew/bin/SwitchAudioSource', '-c', '-t', device_type]
-            result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-            return result.stdout.strip()
-        except Exception as e:
-            print(f"Error getting current device: {e}")
-            return None
-    
-    def set_audio_device(self, device_name, device_type='output'):
-        """Set default audio device"""
-        try:
-            cmd = ['/opt/homebrew/bin/SwitchAudioSource', '-s', device_name, '-t', device_type]
-            subprocess.run(cmd, check=True, capture_output=True)
-            return True
-        except Exception as e:
-            self.show_notification("Error", f"Failed to set device: {e}")
-            return False
-    
-    @rumps.clicked("Toggle Audio")
     def toggle_audio(self, _):
-        """Toggle between audio configurations"""
-        # Reload configuration to get latest settings
-        self.load_config()
-        
-        if not all([self.speaker_device, self.headset_output, self.speaker_input, self.headset_input]):
-            self.show_notification("Configuration Required", "Please use 'Configure Devices...' from the menu to set up your audio devices.")
-            return
-        
-        # Get current device
-        current_output = self.get_current_device('output')
-        
-        # Debug logging
-        print(f"[Toggle] Current output: '{current_output}'")
-        print(f"[Toggle] Profile 1 Output: '{self.speaker_device}'")
-        print(f"[Toggle] Profile 2 Output: '{self.headset_output}'")
-        
-        # Determine target devices based on current state
-        if current_output == self.headset_output:
-            # Currently on headset (Profile 2), switch to speakers (Profile 1)
-            target_output = self.speaker_device
-            target_input = self.speaker_input
-            profile_name = "Profile 1"
-        elif current_output == self.speaker_device:
-            # Currently on speakers (Profile 1), switch to headset (Profile 2)
-            target_output = self.headset_output
-            target_input = self.headset_input
-            profile_name = "Profile 2"
-        else:
-            # Current device doesn't match either configured device
-            # Default to switching to speakers
-            print(f"[Toggle] Warning: Current device doesn't match configured devices")
-            print(f"[Toggle] Defaulting to Speakers profile")
-            target_output = self.speaker_device
-            target_input = self.speaker_input
-            profile_name = "Speakers"
-        
-        print(f"[Toggle] Switching to {profile_name}: output='{target_output}', input='{target_input}'")
-        
-        # Attempt to switch output device
-        output_success = self.set_audio_device(target_output, 'output')
-        if not output_success:
-            self.show_notification("Audio Toggle", f"Failed to switch output to {target_output}")
-            return
-        
-        # Set system audio device (for communication apps like MS Teams)
-        system_success = self.set_audio_device(target_output, 'system')
-        if not system_success:
-            print(f"[Toggle] Warning: Failed to set system device, continuing anyway")
+        def toggle():
+            config = read_config()
+            settings = managed_app_settings(config)
+            if self.router is None:
+                self.router = AudioRouter(AudioSource())
+            profile = self.router.toggle(config)
+            return self._profile_feedback(profile, sync_managed_apps(profile, settings), switched=True)
 
-        # Attempt to switch input device
-        input_success = self.set_audio_device(target_input, 'input')
-        if not input_success:
-            self.show_notification("Audio Toggle", f"Output switched but input failed")
-            return
+        self._start_operation(toggle)
 
-        # Both switches succeeded
-        # Shorten device names for display
-        out_short = self.get_short_device_name(target_output)
-        in_short = self.get_short_device_name(target_input)
+    def sync_apps(self, _):
+        def synchronize():
+            settings = managed_app_settings(read_config())
+            if not settings:
+                raise AudioError("No managed apps are enabled. Choose 'Manage App Audio...' first.")
+            source = AudioSource()
+            output = source.current("output")
+            input_device = source.current("input") if source.devices("input") else None
+            profile = Profile("Current system audio", output, input_device)
+            return self._profile_feedback(profile, sync_managed_apps(profile, settings))
 
-        # Determine full profile label
-        if profile_name == "Profile 1":
-            profile_label = "Profile 1 (Desktop)"
-        elif profile_name == "Profile 2":
-            profile_label = "Profile 2 (Headset)"
-        else:
-            profile_label = profile_name  # Fallback for edge cases
+        self._start_operation(synchronize)
 
-        # Format notification to match Windows
-        message = f"{profile_label}\n🔊 {out_short}\n🎤 {in_short}"
-        self.show_notification("Audio Toggle", message)
-    
+    def _profile_feedback(self, profile, results, switched=False):
+        input_name = profile.input.name if profile.input else "Unchanged"
+        lines = [profile.name, f"🔊 {profile.output.name}", f"🎤 {input_name}"]
+        if any(result.status == "failed" for result in results):
+            lines.insert(0, "System audio switched; app setup needs attention." if switched else "App setup needs attention.")
+        lines.extend(f"{result.app}: {result.detail}" for result in results)
+        return "Audio Toggle", "\n".join(lines)
+
     def show_notification(self, title, message):
-        """Show macOS notification using UNUserNotificationCenter (macOS 10.14+)."""
-        if _UN_AVAILABLE and hasattr(self, '_un_center'):
+        self._status_item.title = message.splitlines()[0][:90] if message else title
+        print(f"{title}: {message}", flush=True)
+        if self._un_center is not None and self._notifications_allowed:
             try:
                 content = UserNotifications.UNMutableNotificationContent.alloc().init()
                 content.setTitle_(title)
@@ -288,238 +204,221 @@ class AudioToggle(rumps.App):
                 request = UserNotifications.UNNotificationRequest.requestWithIdentifier_content_trigger_(
                     "audio-toggle", content, None
                 )
-                self._un_center.addNotificationRequest_withCompletionHandler_(request, None)
-                return
-            except Exception as e:
-                print(f"Notification error: {e}")
-        # Fallback: print to console
-        print(f"{title}: {message}")
-    
-    @rumps.clicked("Configure Devices...")
+                self._un_center.addNotificationRequest_withCompletionHandler_(
+                    request,
+                    lambda error: print(f"Notification delivery failed: {error}", flush=True) if error else None,
+                )
+            except Exception as error:
+                print(f"Notification error: {error}", flush=True)
+
     def configure_devices(self, _):
-        """Open configuration in terminal"""
-        script_path = Path(__file__).resolve()
-        applescript = f'''
-        tell application "Terminal"
-            activate
-            set newWindow to do script "cd {script_path.parent} && python3 {script_path} --configure"
-            repeat
-                delay 0.5
-                if not busy of newWindow then exit repeat
-            end repeat
-            delay 0.5
-            close (every window whose id = (id of newWindow))
-        end tell
-        '''
-        subprocess.run(['osascript', '-e', applescript])
-    
-    @rumps.clicked("Quit")
+        self._open_configuration("--configure")
+
+    def configure_apps(self, _):
+        self._open_configuration("--configure-apps")
+
+    def _open_configuration(self, mode):
+        command = shlex.join([
+            sys.executable, str(Path(__file__).resolve()), mode,
+        ])
+        # JSON string quoting is also valid for the AppleScript string used here.
+        applescript = (
+            'tell application "Terminal"\nactivate\n'
+            f'do script {json.dumps(command, ensure_ascii=False)}\nend tell'
+        )
+
+        def configure():
+            try:
+                subprocess.run(
+                    ["osascript", "-e", applescript], check=True, capture_output=True,
+                    text=True, timeout=30,
+                )
+            except subprocess.CalledProcessError as error:
+                raise AudioError(
+                    "Could not open Terminal. Allow Terminal automation in System Settings > "
+                    "Privacy & Security > Automation, or run the configuration command manually."
+                ) from error
+            return None
+
+        self._start_operation(configure)
+
     def quit_app(self, _):
-        """Quit the application"""
-        self._release_lock()
+        if self._worker_active:
+            self._quit_requested = True
+            self._status_item.title = "Quitting after the current operation finishes..."
+            return
         rumps.quit_application()
 
 
+class ConfigurationCancelled(Exception):
+    pass
+
+
 def read_input_line(tty_file):
-    """Read a line from tty_file with proper EOF handling.
-    
-    Returns the stripped input string, or None if EOF/empty/whitespace-only input.
-    """
-    try:
-        line = tty_file.readline()
-        if line == '':
-            # EOF reached - no more input available
-            return None
-        stripped = line.strip()
-        if stripped == '':
-            # Whitespace-only input treated as empty
-            return None
-        return stripped
-    except (OSError, IOError):
+    line = tty_file.readline()
+    if line == "":
+        raise ConfigurationCancelled()
+    return line.strip()
+
+
+def _select_device(devices, tty_file, prompt, optional=False):
+    print(prompt, end="", flush=True)
+    selection = read_input_line(tty_file)
+    if selection.lower() == "q":
+        raise ConfigurationCancelled()
+    if optional and selection in ("", "-"):
         return None
+    letters = "ABCDEFGHIJKLMNOPRSTUVWXYZ"
+    if optional and selection.upper() in letters and len(selection) == 1:
+        index = letters.index(selection.upper())
+    elif selection.isdecimal():
+        index = int(selection)
+    else:
+        raise AudioError(f"Invalid selection: {selection!r}.")
+    if index >= len(devices):
+        raise AudioError("Device selection is out of range.")
+    return devices[index]
 
 
 def configure_interactive():
-    """Interactive configuration mode"""
-    # Open /dev/tty for reading input, with fallback to stdin
     tty_file = None
     try:
-        tty_file = open('/dev/tty', 'r', buffering=1)
-    except (OSError, IOError):
-        tty_file = sys.stdin
-    
-    # Check if we have a valid interactive terminal
-    if tty_file == sys.stdin and not sys.stdin.isatty():
-        print("\nError: No interactive terminal available.")
-        print("Please run this command directly in a terminal, not via a pipe.")
-        print("\nUsage: python3 audio_toggle_mac.py --configure")
-        return
-    
-    print("\n=== Configure Audio Toggle for macOS ===\n")
-    
-    # Check if /opt/homebrew/bin/SwitchAudioSource is available
-    try:
-        subprocess.run(['/opt/homebrew/bin/SwitchAudioSource', '-h'], capture_output=True, check=True)
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        print("Error: /opt/homebrew/bin/SwitchAudioSource not found.")
-        print("Install with: brew install switchaudio-osx")
-        return
-    
-    # Get devices
-    print("Fetching audio devices...\n")
-    output_devices = []
-    input_devices = []
-    
-    try:
-        result = subprocess.run(['/opt/homebrew/bin/SwitchAudioSource', '-a', '-t', 'output'], 
-                              capture_output=True, text=True, check=True)
-        output_devices = [line.strip() for line in result.stdout.split('\n') if line.strip()]
-        
-        result = subprocess.run(['/opt/homebrew/bin/SwitchAudioSource', '-a', '-t', 'input'], 
-                              capture_output=True, text=True, check=True)
-        input_devices = [line.strip() for line in result.stdout.split('\n') if line.strip()]
-    except Exception as e:
-        print(f"Error getting devices: {e}")
-        return
-    
-    # Letters for input devices (matching Windows installer pattern)
-    letters = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P']
-    
-    # Display output devices
-    print("=== OUTPUT DEVICES (Speakers/Headphones) - Use NUMBERS ===")
-    for i, device in enumerate(output_devices):
-        print(f"  [{i}] {device}")
-    
-    print("\n=== INPUT DEVICES (Microphones) - Use LETTERS ===")
-    for i, device in enumerate(input_devices):
-        if i < len(letters):
-            print(f"  [{letters[i]}] {device}")
-    
-    print("\n")
-    print("Enter NUMBER for outputs, LETTER for inputs (or 'q' to quit):")
-    print()
-    
-    # Get user selections
-    try:
-        # Get speaker output
-        print("1. Profile 1 Output (OUTPUT - enter number): ", end='', flush=True)
-        speaker_input_str = read_input_line(tty_file)
-        if speaker_input_str is None:
-            print("\nError: No input received. Please run this command in an interactive terminal.")
-            return
-        if speaker_input_str.lower() == 'q':
-            print("Configuration cancelled.")
-            return
-        if not speaker_input_str.isdigit():
-            print(f"\nError: '{speaker_input_str}' is not a valid number.")
-            return
-        speaker_idx = int(speaker_input_str)
-        if speaker_idx < 0 or speaker_idx >= len(output_devices):
-            print("Error: Number out of range.")
-            return
-        speaker_device = output_devices[speaker_idx]
-        
-        # Get speaker input
-        print("2. Profile 1 Input (INPUT - enter letter): ", end='', flush=True)
-        speaker_input_letter = read_input_line(tty_file)
-        if speaker_input_letter is None:
-            print("\nError: No input received. Please run this command in an interactive terminal.")
-            return
-        speaker_input_letter = speaker_input_letter.upper()
-        if speaker_input_letter == 'Q':
-            print("Configuration cancelled.")
-            return
-        if speaker_input_letter not in letters:
-            print(f"\nError: '{speaker_input_letter}' is not a valid letter.")
-            return
-        speaker_input_idx = letters.index(speaker_input_letter)
-        if speaker_input_idx >= len(input_devices):
-            print("Error: Letter out of range.")
-            return
-        speaker_input = input_devices[speaker_input_idx]
-        
-        # Get headset output
-        print("3. Profile 2 Output (OUTPUT - enter number): ", end='', flush=True)
-        headset_output_str = read_input_line(tty_file)
-        if headset_output_str is None:
-            print("\nError: No input received. Please run this command in an interactive terminal.")
-            return
-        if headset_output_str.lower() == 'q':
-            print("Configuration cancelled.")
-            return
-        if not headset_output_str.isdigit():
-            print(f"\nError: '{headset_output_str}' is not a valid number.")
-            return
-        headset_output_idx = int(headset_output_str)
-        if headset_output_idx < 0 or headset_output_idx >= len(output_devices):
-            print("Error: Number out of range.")
-            return
-        headset_output = output_devices[headset_output_idx]
-        
-        # Get headset input
-        print("4. Profile 2 Input (INPUT - enter letter): ", end='', flush=True)
-        headset_input_letter = read_input_line(tty_file)
-        if headset_input_letter is None:
-            print("\nError: No input received. Please run this command in an interactive terminal.")
-            return
-        headset_input_letter = headset_input_letter.upper()
-        if headset_input_letter == 'Q':
-            print("Configuration cancelled.")
-            return
-        if headset_input_letter not in letters:
-            print(f"\nError: '{headset_input_letter}' is not a valid letter.")
-            return
-        headset_input_idx = letters.index(headset_input_letter)
-        if headset_input_idx >= len(input_devices):
-            print("Error: Letter out of range.")
-            return
-        headset_input = input_devices[headset_input_idx]
-        
-        # Show configuration
+        try:
+            tty_file = open("/dev/tty", "r", encoding="utf-8")
+        except OSError:
+            tty_file = sys.stdin
+            if not tty_file.isatty():
+                raise AudioError("No interactive terminal available. Run --configure directly in Terminal.")
+        source = AudioSource()
+        outputs, inputs = source.devices("output"), source.devices("input")
+        if not outputs:
+            raise AudioError("No output devices are available. Connect a device and try again.")
+        print("\n=== Configure Audio Toggle for macOS ===")
+        print("\nOUTPUT DEVICES - use numbers:")
+        for index, device in enumerate(outputs):
+            print(f"  [{index}] {device.name} ({device.uid})")
+        print("\nINPUT DEVICES - use letters or numbers:")
+        letters = "ABCDEFGHIJKLMNOPRSTUVWXYZ"
+        for index, device in enumerate(inputs):
+            label = f"{letters[index]} / {index}" if index < len(letters) else str(index)
+            print(f"  [{label}] {device.name} ({device.uid})")
+        print("  [-] Leave microphone unchanged (also the default for blank input)")
+        print("\nTip: use AirPods output with a Mac/USB microphone to avoid Bluetooth microphone mode.")
+        print("Enter q at a device prompt to cancel.\n")
+        config = read_config()
+        config["schema_version"] = 2
+        for number, output_key, input_key in (
+            (1, "speaker_device", "speaker_input"),
+            (2, "headset_output", "headset_input"),
+        ):
+            output = _select_device(outputs, tty_file, f"Profile {number} output (number): ")
+            input_device = _select_device(
+                inputs, tty_file, f"Profile {number} input (letter/number, blank = unchanged): ",
+                optional=True,
+            )
+            config[output_key] = output.reference()
+            config[input_key] = input_device.reference() if input_device else None
+        print("Also switch system alert sounds? (Y/n): ", end="", flush=True)
+        config["switch_system_audio"] = read_input_line(tty_file).lower() != "n"
         print("\nYour configuration:")
-        print(f"  1. Profile 1 Output: {speaker_device}")
-        print(f"  2. Profile 1 Input: {speaker_input}")
-        print(f"  3. Profile 2 Output: {headset_output}")
-        print(f"  4. Profile 2 Input: {headset_input}")
-        
-        print("\nSave this configuration? (Y/n): ", end='', flush=True)
-        confirm = read_input_line(tty_file)
-        if confirm is None:
-            print("\nError: No input received. Configuration cancelled.")
-            return
-        if confirm.lower() != 'n':
-            config_file = Path.home() / ".config" / "audio_toggle" / "config.json"
-            config_file.parent.mkdir(parents=True, exist_ok=True)
-            
-            config = {
-                'speaker_device': speaker_device,
-                'headset_output': headset_output,
-                'speaker_input': speaker_input,
-                'headset_input': headset_input
-            }
-            
-            with open(config_file, 'w') as f:
-                json.dump(config, f, indent=2)
-            
-            print("\n✓ Configuration saved!")
-            print("\nThe Audio Toggle app will now use these devices.")
-        else:
-            print("\nConfiguration cancelled.")
-    
-    except (ValueError, IndexError):
-        print("\nError: Invalid selection.")
-    except KeyboardInterrupt:
-        print("\n\nConfiguration cancelled.")
+        for number, output_key, input_key in (
+            (1, "speaker_device", "speaker_input"),
+            (2, "headset_output", "headset_input"),
+        ):
+            input_name = config[input_key]["name"] if config[input_key] else "Unchanged"
+            print(f"  Profile {number}: {config[output_key]['name']} / {input_name}")
+        print("\nSave this configuration? (Y/n): ", end="", flush=True)
+        if read_input_line(tty_file).lower() == "n":
+            raise ConfigurationCancelled()
+        write_config(config)
+        print(f"\nConfiguration saved to {CONFIG_FILE}. The running app reloads it on the next toggle.")
+        return 0
+    except (ConfigurationCancelled, KeyboardInterrupt):
+        print("\nConfiguration cancelled.")
+        return 0
+    except (AudioError, OSError) as error:
+        print(f"\nError: {error}")
+        return 1
+    finally:
+        if tty_file is not None and tty_file is not sys.stdin:
+            tty_file.close()
 
 
-if __name__ == '__main__':
-    if len(sys.argv) > 1 and sys.argv[1] == '--configure':
-        configure_interactive()
-    else:
-        # Set activation policy to prevent Python from showing in Dock
-        # This must be done before creating the rumps App instance
-        app_instance = NSApplication.sharedApplication()
-        app_instance.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
-        
-        app = AudioToggle()
-        app.run()
+def configure_apps_interactive():
+    tty_file = None
+    try:
+        try:
+            tty_file = open("/dev/tty", "r", encoding="utf-8")
+        except OSError:
+            tty_file = sys.stdin
+            if not tty_file.isatty():
+                raise AudioError("Run --configure-apps directly in an interactive Terminal.")
+        config = read_config()
+        settings = config.setdefault("managed_apps", {})
+        if not isinstance(settings, dict):
+            raise AudioError("'managed_apps' must be an object. Fix config.json before continuing.")
+        print("\n=== Manage App Audio (macOS, experimental) ===")
+        print("Enabled apps follow profile switches, including custom speaker/microphone settings.")
+        print("Teams uses Accessibility UI automation, NOT a supported Microsoft routing API.")
+        print("It can bring Settings to the front and requires Privacy & Security > Accessibility.")
+        print("Only already-running apps are managed. Unsupported layouts produce a warning.")
+        print("Other apps remain unmanaged until a dedicated adapter is available.\n")
+        for app_id, app_name in SUPPORTED_APPS.items():
+            options = settings.get(app_id, {})
+            if not isinstance(options, dict) or not isinstance(options.get("enabled", False), bool):
+                raise AudioError(f"Invalid managed-app settings for {app_name}.")
+            enabled = options.get("enabled", False)
+            print(f"Manage {app_name}? ({'Y/n' if enabled else 'y/N'}, q = cancel): ", end="", flush=True)
+            answer = read_input_line(tty_file).lower()
+            if answer == "q":
+                raise ConfigurationCancelled()
+            if answer not in ("", "y", "yes", "n", "no"):
+                raise AudioError("Please enter y or n.")
+            if answer:
+                enabled = answer in ("y", "yes")
+            settings[app_id] = {**options, "enabled": enabled}
+        managed_app_settings(config)
+        write_config(config)
+        print("\nApp management saved. Use 'Sync Managed Apps Now' to align with current macOS devices,")
+        print("or 'Toggle Audio' to apply the next profile. Disable an app here to stop future automation.")
+        return 0
+    except (ConfigurationCancelled, KeyboardInterrupt):
+        print("\nApp configuration cancelled.")
+        return 0
+    except (AudioError, OSError) as error:
+        print(f"\nError: {error}")
+        return 1
+    finally:
+        if tty_file is not None and tty_file is not sys.stdin:
+            tty_file.close()
+
+
+def main():
+    if sys.argv[1:] == ["--configure"]:
+        return configure_interactive()
+    if sys.argv[1:] == ["--configure-apps"]:
+        return configure_apps_interactive()
+    if sys.argv[1:] == ["--check"]:
+        try:
+            source = AudioSource()
+            print(f"SwitchAudioSource: {source.executable}")
+            print(f"Available outputs: {len(source.devices('output'))}")
+            return 0
+        except AudioError as error:
+            print(error, file=sys.stderr)
+            return 1
+    if sys.argv[1:]:
+        print("Usage: audio_toggle_mac.py [--configure | --configure-apps | --check]", file=sys.stderr)
+        return 1
+    try:
+        application = NSApplication.sharedApplication()
+        application.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+        AudioToggle().run()
+        return 0
+    except (AudioError, OSError) as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
