@@ -1,167 +1,159 @@
 #!/bin/bash
-#
-# Audio Toggle Installer for macOS
-# Installs the Audio Toggle menu bar application
-#
+# Install the macOS menu bar app into an isolated, user-owned environment.
 
-set -e
+set -euo pipefail
 
 INSTALL_DIR="$HOME/.local/share/audio_toggle"
 CONFIG_DIR="$HOME/.config/audio_toggle"
 SCRIPT_NAME="audio_toggle_mac.py"
-PLIST_NAME="com.pechavarriaa.audiotoggle.plist"
-LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
+LABEL="com.pechavarriaa.audiotoggle"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+DOMAIN="gui/$(id -u)"
+PYTHON_FORMULA="python@3.13"
+SOURCE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-install_mac.sh}")" && pwd)"
+DOWNLOAD_BASE="https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioToggle/main"
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-CYAN='\033[0;36m'
-NC='\033[0m' # No Color
+echo "=== Audio Toggle for macOS - Installer ==="
 
-echo -e "${CYAN}=== Audio Toggle for macOS - Installer ===${NC}\n"
-
-# Check if running on macOS
 if [[ "$OSTYPE" != "darwin"* ]]; then
-    echo -e "${RED}Error: This installer is for macOS only.${NC}"
+    echo "Error: This installer is for macOS only." >&2
     exit 1
 fi
 
-# Check for Homebrew
-if ! command -v brew &> /dev/null; then
-    echo -e "${YELLOW}Homebrew not found. Installing Homebrew...${NC}"
+APPLE_SILICON="$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
+if [[ "$APPLE_SILICON" == "1" ]]; then
+    if [[ "$(uname -m)" != "arm64" ]]; then
+        echo "Error: Run this installer in a native Apple Silicon Terminal, not under Rosetta." >&2
+        echo "Disable 'Open using Rosetta' for Terminal and rerun the installer." >&2
+        exit 1
+    fi
+    BREW="/opt/homebrew/bin/brew"
+else
+    BREW="$(command -v brew || true)"
+    BREW="${BREW:-/usr/local/bin/brew}"
+fi
+if [[ ! -x "$BREW" ]]; then
+    echo "Installing Homebrew..."
     /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 fi
-
-# Check for Python 3
-if ! command -v python3 &> /dev/null; then
-    echo -e "${YELLOW}Python 3 not found. Installing Python 3...${NC}"
-    brew install python3
-fi
-
-# Verify Python version is 3.7+
-PYTHON_VERSION=$(python3 -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>/dev/null)
-PYTHON_MINOR=$(python3 -c "import sys; print(sys.version_info.minor)" 2>/dev/null)
-if [ -n "$PYTHON_MINOR" ] && [ "$PYTHON_MINOR" -lt 7 ]; then
-    echo -e "${RED}Error: Python 3.7 or later is required (found Python $PYTHON_VERSION).${NC}"
-    echo -e "${YELLOW}Install a newer Python with: brew install python3${NC}"
+if [[ ! -x "$BREW" ]]; then
+    echo "Error: Homebrew is not available at $BREW." >&2
     exit 1
 fi
-echo -e "${GREEN}Found Python $PYTHON_VERSION${NC}"
+eval "$("$BREW" shellenv)"
 
-# Check for pip3
-if ! command -v pip3 &> /dev/null; then
-    echo -e "${YELLOW}pip3 not found. Installing pip3...${NC}"
-    python3 -m ensurepip --upgrade
+for formula in "$PYTHON_FORMULA" switchaudio-osx; do
+    if ! "$BREW" list --versions "$formula" >/dev/null 2>&1; then
+        "$BREW" install "$formula"
+    fi
+done
+PYTHON="$("$BREW" --prefix "$PYTHON_FORMULA")/bin/python3.13"
+SWITCH_AUDIO_SOURCE="$("$BREW" --prefix switchaudio-osx)/bin/SwitchAudioSource"
+if [[ ! -x "$PYTHON" || ! -x "$SWITCH_AUDIO_SOURCE" ]]; then
+    echo "Error: Homebrew Python or SwitchAudioSource is missing. Run brew doctor." >&2
+    exit 1
+fi
+if [[ "$APPLE_SILICON" == "1" ]]; then
+    "$PYTHON" -c 'import platform, sys; sys.exit(0 if platform.machine() == "arm64" else "Native arm64 Python is required.")'
 fi
 
-# Install SwitchAudioSource
-if ! command -v SwitchAudioSource &> /dev/null; then
-    echo -e "${YELLOW}Installing SwitchAudioSource (required for audio switching)...${NC}"
-    brew install switchaudio-osx
-fi
-
-# Determine compatible pyobjc version range based on Python version
-# pyobjc packages must be pinned together to avoid cross-version conflicts
-if [ "$PYTHON_MINOR" -lt 8 ]; then
-    PYOBJC_COCOA="pyobjc-framework-Cocoa>=9.0,<10"
-    PYOBJC_CORE="pyobjc-core>=9.0,<10"
-elif [ "$PYTHON_MINOR" -lt 9 ]; then
-    PYOBJC_COCOA="pyobjc-framework-Cocoa>=10.0,<11"
-    PYOBJC_CORE="pyobjc-core>=10.0,<11"
-elif [ "$PYTHON_MINOR" -lt 10 ]; then
-    PYOBJC_COCOA="pyobjc-framework-Cocoa>=11.0,<13"
-    PYOBJC_CORE="pyobjc-core>=11.0,<13"
+mkdir -p "$INSTALL_DIR/icons" "$CONFIG_DIR" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+if [[ -f "$SOURCE_DIR/$SCRIPT_NAME" ]]; then
+    if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
+        cp "$SOURCE_DIR/uninstall_mac.sh" "$INSTALL_DIR/uninstall_mac.sh"
+    fi
 else
-    PYOBJC_COCOA="pyobjc-framework-Cocoa"
-    PYOBJC_CORE="pyobjc-core"
+    curl -fsSL "$DOWNLOAD_BASE/uninstall_mac.sh" -o "$INSTALL_DIR/uninstall_mac.sh"
+fi
+source "$INSTALL_DIR/uninstall_mac.sh"
+stop_installed_audio_toggle
+
+for file in "$SCRIPT_NAME" audio_toggle_core.py audio_toggle_apps.py requirements-mac.txt; do
+    if [[ -f "$SOURCE_DIR/$SCRIPT_NAME" ]]; then
+        if [[ ! -f "$SOURCE_DIR/$file" ]]; then
+            echo "Error: $SOURCE_DIR/$file is missing. Use a complete checkout or the online installer." >&2
+            exit 1
+        fi
+        if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
+            cp "$SOURCE_DIR/$file" "$INSTALL_DIR/$file"
+        fi
+    else
+        curl -fsSL "$DOWNLOAD_BASE/$file" -o "$INSTALL_DIR/$file"
+    fi
+done
+if [[ -f "$SOURCE_DIR/icons/speaker_template.png" ]]; then
+    if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
+        cp "$SOURCE_DIR/icons/speaker_template.png" "$INSTALL_DIR/icons/speaker_template.png"
+    fi
+elif ! curl -fsSL "$DOWNLOAD_BASE/icons/speaker_template.png" -o "$INSTALL_DIR/icons/speaker_template.png"; then
+    echo "Warning: Could not download the icon. The app will use its fallback icon."
 fi
 
-# Install Python dependencies
-echo -e "${CYAN}Installing Python dependencies...${NC}"
-pip3 install --user rumps "$PYOBJC_CORE" "$PYOBJC_COCOA" || {
-    echo -e "${YELLOW}Note: If installation failed, you may need to use the --break-system-packages flag${NC}"
-    pip3 install --user --break-system-packages rumps "$PYOBJC_CORE" "$PYOBJC_COCOA"
+echo "Installing isolated Python dependencies..."
+if [[ -L "$INSTALL_DIR/.venv" ]]; then
+    echo "Error: Refusing to clear a symlinked virtual environment. Move it aside and rerun the installer." >&2
+    exit 1
+fi
+"$PYTHON" -m venv --clear "$INSTALL_DIR/.venv"
+VENV_PYTHON="$INSTALL_DIR/.venv/bin/python"
+"$VENV_PYTHON" -m pip install --disable-pip-version-check -r "$INSTALL_DIR/requirements-mac.txt"
+"$VENV_PYTHON" -c 'import rumps, AppKit, UserNotifications, ApplicationServices'
+
+"$VENV_PYTHON" - "$CONFIG_DIR/runtime.json" "$SWITCH_AUDIO_SOURCE" "$PLIST" "$INSTALL_DIR" <<'PY'
+import json
+import os
+import plistlib
+import sys
+from pathlib import Path
+
+runtime, executable, plist, install_dir = sys.argv[1:]
+with open(runtime, "w", encoding="utf-8") as file:
+    json.dump({"switch_audio_source": executable}, file, indent=2)
+home = Path.home()
+agent = {
+    "Label": "com.pechavarriaa.audiotoggle",
+    "ProgramArguments": [sys.executable, "-u", str(Path(install_dir) / "audio_toggle_mac.py")],
+    "RunAtLoad": True,
+    "KeepAlive": False,
+    "LimitLoadToSessionType": "Aqua",
+    "StandardOutPath": str(home / "Library/Logs/audio_toggle.log"),
+    "StandardErrorPath": str(home / "Library/Logs/audio_toggle_error.log"),
 }
+temporary = plist + ".tmp"
+with open(temporary, "wb") as file:
+    plistlib.dump(agent, file)
+os.replace(temporary, plist)
+PY
 
-# Create installation directory
-echo -e "${CYAN}Creating installation directory...${NC}"
-mkdir -p "$INSTALL_DIR"
-mkdir -p "$CONFIG_DIR"
+"$VENV_PYTHON" "$INSTALL_DIR/$SCRIPT_NAME" --check
+plutil -lint "$PLIST"
 
-# Download or copy the script
-if [ -f "$SCRIPT_NAME" ]; then
-    echo -e "${CYAN}Installing from local file...${NC}"
-    cp "$SCRIPT_NAME" "$INSTALL_DIR/$SCRIPT_NAME"
-    # Copy icons directory if it exists
-    if [ -d "icons" ]; then
-        mkdir -p "$INSTALL_DIR/icons"
-        cp -r icons/* "$INSTALL_DIR/icons/"
-    fi
-else
-    echo -e "${CYAN}Downloading Audio Toggle script...${NC}"
-    curl -fsSL "https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioToggle/main/$SCRIPT_NAME" -o "$INSTALL_DIR/$SCRIPT_NAME"
-    # Download template icon for dark theme support
-    mkdir -p "$INSTALL_DIR/icons"
-    if ! curl -fsSL "https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioToggle/main/icons/speaker_template.png" -o "$INSTALL_DIR/icons/speaker_template.png"; then
-        echo -e "${YELLOW}Warning: Could not download icon file. The app will fall back to emoji icon.${NC}"
-    fi
-fi
-
-# Make script executable
-chmod +x "$INSTALL_DIR/$SCRIPT_NAME"
-
-# Create LaunchAgent plist for auto-start
-echo -e "${CYAN}Setting up auto-start...${NC}"
-mkdir -p "$LAUNCH_AGENTS_DIR"
-
-cat > "$LAUNCH_AGENTS_DIR/$PLIST_NAME" << EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.pechavarriaa.audiotoggle</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/usr/bin/python3</string>
-        <string>$INSTALL_DIR/$SCRIPT_NAME</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <false/>
-    <key>StandardOutPath</key>
-    <string>$HOME/Library/Logs/audio_toggle.log</string>
-    <key>StandardErrorPath</key>
-    <string>$HOME/Library/Logs/audio_toggle_error.log</string>
-</dict>
-</plist>
-EOF
-
-# Load the LaunchAgent
-launchctl unload "$LAUNCH_AGENTS_DIR/$PLIST_NAME" 2>/dev/null || true
-launchctl load "$LAUNCH_AGENTS_DIR/$PLIST_NAME"
-
-echo -e "\n${GREEN}=== Installation Complete ===${NC}\n"
-echo -e "Installation directory: ${CYAN}$INSTALL_DIR${NC}"
-echo -e "Configuration directory: ${CYAN}$CONFIG_DIR${NC}"
-
-# Ask if user wants to configure now
-echo -e "\n"
-echo -n "Configure audio devices now? (Y/n): "
-read -n 1 -r < /dev/tty 2>/dev/null || REPLY="n"
 echo
-if [[ ! $REPLY =~ ^[Nn]$ ]]; then
-    python3 "$INSTALL_DIR/$SCRIPT_NAME" --configure
-
-    echo -e "\n${YELLOW}Restarting Audio Toggle with your configuration...${NC}"
-    launchctl unload "$LAUNCH_AGENTS_DIR/$PLIST_NAME" 2>/dev/null || true
-    launchctl load "$LAUNCH_AGENTS_DIR/$PLIST_NAME"
-    echo -e "${GREEN}✓ Audio Toggle is now running in your menu bar! (🔊)${NC}"
+printf "Configure audio devices now? (Y/n): "
+REPLY="n"
+read -r REPLY < /dev/tty 2>/dev/null || REPLY="n"
+if [[ ! "$REPLY" =~ ^[Nn]$ ]]; then
+    "$VENV_PYTHON" "$INSTALL_DIR/$SCRIPT_NAME" --configure
 fi
 
-echo -e "\n${YELLOW}To reconfigure later:${NC}"
-echo -e "  ${CYAN}python3 $INSTALL_DIR/$SCRIPT_NAME --configure${NC}"
-echo -e "  Or click the menu bar icon (🔊) and select 'Configure Devices...'"
-echo -e "\nTo uninstall: ${CYAN}bash uninstall_mac.sh${NC}\n"
+launchctl bootstrap "$DOMAIN" "$PLIST"
+RUNNING=0
+for attempt in {1..10}; do
+    if launchctl print "$DOMAIN/$LABEL" 2>/dev/null | grep 'state = running' >/dev/null; then
+        RUNNING=1
+        break
+    fi
+    sleep 1
+done
+if [[ "$RUNNING" != "1" ]]; then
+    echo "Error: Audio Toggle did not stay running. See ~/Library/Logs/audio_toggle_error.log." >&2
+    exit 1
+fi
+
+echo
+echo "Audio Toggle is installed and running in your menu bar."
+echo "Installation: $INSTALL_DIR"
+echo "Configuration: $CONFIG_DIR"
+echo "To reconfigure, use the menu or run:"
+printf '  %q %q --configure\n' "$VENV_PYTHON" "$INSTALL_DIR/$SCRIPT_NAME"
+echo "To uninstall: bash uninstall_mac.sh"

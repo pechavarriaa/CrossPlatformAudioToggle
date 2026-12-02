@@ -35,6 +35,62 @@ fi
 CURRENT_DIR_SCRIPT="$(cd "$(dirname "$0")" && pwd)/$SCRIPT_NAME"
 # Note: Standard installation path would be set during install, for now check current dir
 
+LOCKFILE="$HOME/.config/audio_toggle/.audio_toggle.lock"
+
+handle_lockfile() {
+    if [ ! -f "$LOCKFILE" ]; then
+        return
+    fi
+    if [[ "$OS" == "macOS" ]]; then
+        echo -e "${GRAY}Lockfile retained; macOS releases the lock when the process exits.${NC}"
+        return
+    fi
+    if [[ "${1:-ask}" != "clean" ]]; then
+        echo -e "${YELLOW}Found lockfile at: $LOCKFILE${NC}"
+        read -p "Remove it? (y/n) " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            return
+        fi
+    fi
+    rm -f "$LOCKFILE"
+    echo -e "${GREEN}✓ Lockfile removed${NC}"
+}
+
+extract_python_script() {
+    local remaining option argument script_pattern
+    if [[ "$1" =~ (^|/|[[:space:]])python[0-9.]*[[:space:]]+(.*)$ ]]; then
+        remaining="${BASH_REMATCH[2]}"
+    else
+        return 1
+    fi
+    while [[ "$remaining" == -* ]]; do
+        option="${remaining%%[[:space:]]*}"
+        remaining="${remaining#"$option"}"
+        remaining="${remaining#"${remaining%%[![:space:]]*}"}"
+        case "$option" in
+            --) break ;;
+            -c*|-m*|-) return 1 ;;
+            -W|-X|--check-hash-based-pycs)
+                [ -n "$remaining" ] || return 1
+                argument="${remaining%%[[:space:]]*}"
+                remaining="${remaining#"$argument"}"
+                remaining="${remaining#"${remaining%%[![:space:]]*}"}"
+                ;;
+            -W?*|-X?*|--check-hash-based-pycs=*) ;;
+            *)
+                [[ "$option" =~ ^-[bBdEiIOPqRsSuvx]+$ ]] || return 1
+                ;;
+        esac
+    done
+    script_pattern="${SCRIPT_NAME//./\\.}"
+    if [[ "$remaining" =~ ^(.*/)?${script_pattern}([[:space:]]|$) ]]; then
+        printf '%s' "${BASH_REMATCH[1]}$SCRIPT_NAME"
+    else
+        return 1
+    fi
+}
+
 echo -e "${CYAN}Searching for Audio Toggle instances on $OS...${NC}"
 echo -e "${GRAY}Expected script: $CURRENT_DIR_SCRIPT${NC}"
 echo ""
@@ -51,17 +107,7 @@ fi
 if [ -z "$ALL_PYTHON_PROCS" ]; then
     echo -e "${GREEN}No Python processes running $SCRIPT_NAME found.${NC}"
 
-    # Check for stale lockfile
-    LOCKFILE="$HOME/.config/audio_toggle/.audio_toggle.lock"
-    if [ -f "$LOCKFILE" ]; then
-        echo -e "${YELLOW}Found stale lockfile at: $LOCKFILE${NC}"
-        read -p "Remove it? (y/n) " -n 1 -r
-        echo
-        if [[ $REPLY =~ ^[Yy]$ ]]; then
-            rm -f "$LOCKFILE"
-            echo -e "${GREEN}✓ Lockfile removed${NC}"
-        fi
-    fi
+    handle_lockfile
     exit 0
 fi
 
@@ -83,16 +129,12 @@ while IFS= read -r line; do
     fi
 
     # Try to extract script path from command line
-    SCRIPT_PATH=""
-
-    # Pattern 1: python3 /full/path/script.py
-    if [[ "$CMD" =~ python[0-9.]*[[:space:]]+(/[^[:space:]]+$SCRIPT_NAME) ]]; then
-        SCRIPT_PATH="${BASH_REMATCH[1]}"
-    # Pattern 2: python3 script.py (relative path)
-    elif [[ "$CMD" =~ python[0-9.]*[[:space:]]+([^/][^[:space:]]*$SCRIPT_NAME) ]]; then
+    SCRIPT_PATH="$(extract_python_script "$CMD" || true)"
+    if [ -n "$SCRIPT_PATH" ] && [[ "$SCRIPT_PATH" != /* ]]; then
         # Try to resolve relative path using lsof
+        SCRIPT_PATH=""
         if command -v lsof &> /dev/null; then
-            SCRIPT_PATH=$(lsof -p "$PID" 2>/dev/null | grep "$SCRIPT_NAME" | awk '{print $NF}' | head -1)
+            SCRIPT_PATH=$(lsof -p "$PID" 2>/dev/null | grep "$SCRIPT_NAME" | awk '{print $NF}' | head -1 || true)
         fi
     fi
 
@@ -124,18 +166,7 @@ if [ ${#VERIFIED_PIDS[@]} -eq 0 ]; then
         echo -e "${YELLOW}Skipped ${#SKIPPED_PIDS[@]} unverified process(es) to protect your other scripts.${NC}"
     fi
 
-    # Check for stale lockfile
-    LOCKFILE="$HOME/.config/audio_toggle/.audio_toggle.lock"
-    if [ -f "$LOCKFILE" ]; then
-        echo ""
-        echo -e "${YELLOW}Found stale lockfile at: $LOCKFILE${NC}"
-        read -p "Remove it? (y/n) " -n 1 -r
-        echo
-        if [[ $REPLY =~ ^[Yy]$ ]]; then
-            rm -f "$LOCKFILE"
-            echo -e "${GREEN}✓ Lockfile removed${NC}"
-        fi
-    fi
+    handle_lockfile
     exit 0
 fi
 
@@ -172,12 +203,7 @@ for PID in "${VERIFIED_PIDS[@]}"; do
     fi
 done
 
-# Clean up lockfile
-LOCKFILE="$HOME/.config/audio_toggle/.audio_toggle.lock"
-if [ -f "$LOCKFILE" ]; then
-    rm -f "$LOCKFILE"
-    echo -e "${GREEN}✓ Cleaned up lockfile${NC}"
-fi
+handle_lockfile clean
 
 echo ""
 echo -e "${GREEN}✓ Done.${NC}"

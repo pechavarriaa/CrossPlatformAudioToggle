@@ -1,0 +1,67 @@
+name: macOS
+
+on:
+  push:
+    paths:
+      - "**/*.py"
+      - "*mac*"
+      - "stop_all_instances.sh"
+      - ".github/workflows/macos.yml"
+  pull_request:
+    paths:
+      - "**/*.py"
+      - "*mac*"
+      - "stop_all_instances.sh"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run routing, UI-boundary, and installer regression tests
+        run: python -m unittest discover -s tests -t . -v
+      - name: Check shell syntax
+        run: |
+          for script in install_mac.sh uninstall_mac.sh stop_all_instances.sh; do
+            bash -n "$script"
+          done
+
+  apple-silicon:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          architecture: arm64
+      - name: Verify native Apple Silicon runtime
+        run: python -c "import platform; assert platform.machine() == 'arm64', platform.machine()"
+      - name: Install macOS dependencies in an isolated environment
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-mac.txt
+          .venv/bin/python -c "import rumps, AppKit, UserNotifications, ApplicationServices"
+          .venv/bin/python -c "from ApplicationServices import AXUIElementCreateApplication, AXUIElementCopyAttributeValue, AXUIElementPerformAction, AXUIElementSetMessagingTimeout, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt; from objc import autorelease_pool"
+      - name: Run regression tests
+        run: .venv/bin/python -m unittest discover -s tests -t . -v
+      - name: Check Python and shell syntax
+        run: |
+          .venv/bin/python -m py_compile audio_toggle_core.py audio_toggle_apps.py audio_toggle_mac.py
+          for script in install_mac.sh uninstall_mac.sh stop_all_instances.sh; do
+            bash -n "$script"
+          done

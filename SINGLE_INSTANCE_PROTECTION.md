@@ -33,6 +33,10 @@ $mutexName = "Global\AudioToggle_$installPathHash"
 fcntl.flock(self.lockfile.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 ```
 
+On macOS the PID is written only after acquiring the lock. The lockfile remains
+on disk after exit so contenders always lock the same inode; its presence alone
+does not mean the application is running. Do not remove it while a copy is active.
+
 ## Security Features
 
 ### Windows
@@ -69,13 +73,13 @@ chmod +x stop_all_instances.sh
 
 Or manually:
 ```bash
-# macOS
-pkill -f "audio_toggle_mac.py"
+# macOS login service (or use Quit from the menu)
+launchctl bootout "gui/$(id -u)/com.pechavarriaa.audiotoggle"
 
 # Linux
 pkill -f "audio_toggle_linux.py"
 
-# Clean up lockfile
+# Linux only, after all copies have stopped
 rm -f ~/.config/audio_toggle/.audio_toggle.lock
 ```
 
@@ -101,7 +105,20 @@ Script exits silently (exit code 0)
 
 ## Troubleshooting
 
-### Stale Lock (macOS/Linux)
+### Lockfile Remaining After Exit (macOS)
+
+This is normal. The kernel releases the lock even after a crash. A new copy can
+reuse the existing file; no cleanup is necessary. To inspect the recorded PID:
+
+```bash
+cat ~/.config/audio_toggle/.audio_toggle.lock
+ps -p <PID>
+```
+
+An "already running" message indicates that another process holds the lock, not
+that an old file exists. Quit that copy instead of deleting the file.
+
+### Stale Lock (Linux)
 
 If the app crashed and left a stale lockfile:
 
@@ -161,16 +178,21 @@ Register-EngineEvent PowerShell.Exiting -Action {
 ```python
 import fcntl
 
-# Try to acquire exclusive lock
-self.lockfile = open(lockfile_path, 'w')
+# macOS: acquire before updating the recorded PID
+self.lockfile = open(lockfile_path, 'a+')
 fcntl.flock(self.lockfile.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 # Write PID for debugging
+self.lockfile.seek(0)
+self.lockfile.truncate()
 self.lockfile.write(str(os.getpid()))
 
 # Cleanup registered via atexit
 atexit.register(self._release_lock)
 ```
+
+The macOS cleanup unlocks and closes the file without unlinking it. Linux's
+current implementation still removes its lockfile on cleanup.
 
 ## Benefits
 
