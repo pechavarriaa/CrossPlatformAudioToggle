@@ -76,6 +76,14 @@ Test-Case 'Stable endpoint IDs survive renames and do not fall back to another d
     Assert-Throws { Resolve-AudioDevice @{ id = 'missing'; name = 'Renamed' } @($device) } 'unavailable'
     Assert-Throws { Resolve-AudioDevice 'Same' @(@{ Id = 'a'; Name = 'Same' }, @{ Id = 'b'; Name = 'Same' }) } 'Ambiguous'
 }
+Test-Case 'Legacy parenthesized numeric prefixes are normalized without hiding ambiguity' {
+    $device = @{ Id = 'mic'; Name = 'Microphone (4- USB Audio Device)' }
+    Assert-Equal (Resolve-AudioDevice 'Microphone (USB Audio Device)' @($device)).Id 'mic'
+    Assert-Equal (Resolve-AudioDevice 'A - Microphone (9- USB Audio Device)' @($device)).Id 'mic'
+    $duplicate = @{ Id = 'other'; Name = 'Microphone (USB Audio Device)' }
+    Assert-Throws { Resolve-AudioDevice $duplicate.Name @($device, $duplicate) } 'Ambiguous'
+    Assert-Throws { Resolve-AudioDevice 'Microphone (Media)' @(@{ Id = 'c'; Name = 'Microphone (C-Media)' }) } 'unavailable'
+}
 Test-Case 'Output-only profiles never inspect or switch microphones' {
     $backend = New-TestBackend
     $result = Invoke-AudioProfileToggle (New-TestConfig -NoInput) $backend
@@ -223,17 +231,77 @@ Test-Case 'The actual Teams helper refuses disabled automation without opening a
 }
 Test-Case 'Shutdown targets only verified script invocations and rechecks PID identity' {
     $path = Join-Path $root 'toggleAudio.ps1'
-    $state = @{ Active = $true; Stopped = @() }
-    $candidate = @{ ProcessId = 987654; CommandLine = "powershell.exe -File `"$path`" -ToggleOnce"; CreationDate = 'original' }
-    $list = { return @($candidate, @{ ProcessId = 987655; CommandLine = 'powershell -Command unrelated'; CreationDate = 'other' }) }.GetNewClosure()
-    $read = { param($id) if ($id -eq 987654 -and $state.Active) { return $candidate } }.GetNewClosure()
-    $stop = { param($id) $state.Stopped += $id; $state.Active = $false }.GetNewClosure()
+    $state = @{ Processes = @{}; Stopped = @() }
+    $candidate = @{ ProcessId = 987654; CommandLine = "`"C:\Program Files\PowerShell\7\pwsh.exe`" -NoProfile -ExecutionPolicy Bypass -File `"$path`" -ToggleOnce"; CreationDate = 'original' }
+    $decoys = @(
+        'powershell.exe -Command unrelated',
+        "powershell.exe -File C:\Tools\backup.ps1 -File `"$path`"",
+        "powershell.exe -Command `"Write-Output -File '$path'`"",
+        "pwsh.exe -NoProfile C:\Tools\backup.ps1 -File `"$path`"",
+        "powershell.exe -WindowStyle `"-File $path`" -File C:\Tools\backup.ps1",
+        "powershell.exe -EncodedCommand ignored -File `"$path`""
+    )
+    $candidates = @($candidate)
+    foreach ($command in $decoys) {
+        $candidates += @{ ProcessId = 987654 + $candidates.Count; CommandLine = $command; CreationDate = 'other' }
+    }
+    foreach ($process in $candidates) { $state.Processes[$process.ProcessId] = $process }
+    $list = { return $candidates }.GetNewClosure()
+    $read = { param($id) return $state.Processes[$id] }.GetNewClosure()
+    $stop = { param($id) $state.Stopped += $id; $state.Processes.Remove($id) }.GetNewClosure()
     Stop-AudioToggleProcesses $path -List $list -Read $read -Stop $stop
     Assert-Equal ($state.Stopped -join ',') '987654'
     $state.Stopped = @()
     $read = { param($id) return @{ CommandLine = $candidate.CommandLine; CreationDate = 'reused' } }.GetNewClosure()
     Stop-AudioToggleProcesses $path -List $list -Read $read -Stop $stop
     Assert-Equal $state.Stopped.Count 0
+}
+Test-Case 'CLI toggles and app synchronization share one per-user operation lock across configurations' {
+    $directory = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($directory) | Out-Null
+    try {
+        Invoke-AudioOperation {
+            foreach ($mode in @('ToggleOnce', 'SyncApps')) {
+                $config = Join-Path $directory "$mode.json"
+                $result = Join-Path $directory "$mode-result.json"
+                [IO.File]::WriteAllText($config, '{"broken"')
+                $start = New-Object Diagnostics.ProcessStartInfo
+                $start.FileName = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $entry = Join-Path $root 'toggleAudio.ps1'
+                $start.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$entry`" -$mode -ConfigPath `"$config`" -ResultPath `"$result`""
+                $start.UseShellExecute = $false
+                $start.CreateNoWindow = $true
+                $process = [Diagnostics.Process]::Start($start)
+                try {
+                    if (-not $process.WaitForExit(15000)) { $process.Kill(); throw 'Contending worker timed out.' }
+                    Assert-Equal $process.ExitCode 1
+                    $saved = [IO.File]::ReadAllText($result) | ConvertFrom-Json
+                    Assert-Equal ($saved.Message -match 'Another audio operation') $true
+                } finally { $process.Dispose() }
+            }
+        }
+        Assert-Throws { Invoke-AudioOperation { throw 'Simulated operation failure' } } 'Simulated operation failure'
+        Assert-Equal (Invoke-AudioOperation { 'lock released' }) 'lock released'
+    } finally { [IO.Directory]::Delete($directory, $true) }
+}
+Test-Case 'An installed installer downloads upgrades while a separate checkout remains a local source' {
+    $tokens = $null; $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'install.ps1'), [ref]$tokens, [ref]$errors)
+    $function = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-AudioLocalSource' }, $true)
+    . ([scriptblock]::Create($function.Extent.Text))
+    $directory = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
+    $installed = Join-Path $directory 'installed'
+    $checkout = Join-Path $directory 'checkout'
+    try {
+        foreach ($path in @($installed, $checkout)) {
+            [IO.Directory]::CreateDirectory($path) | Out-Null
+            [IO.File]::WriteAllText((Join-Path $path 'AudioToggle.CoreAudio.cs'), 'source')
+        }
+        Assert-Equal (Test-AudioLocalSource $installed $installed) $false
+        Assert-Equal (Test-AudioLocalSource ($installed.ToUpperInvariant() + '\') $installed) $false
+        Assert-Equal (Test-AudioLocalSource $checkout $installed) $true
+        Assert-Equal (Test-AudioLocalSource '' $installed) $false
+    } finally { [IO.Directory]::Delete($directory, $true) }
 }
 Test-Case 'Deferred exit logs errors even when notifications are suppressed' {
     $tokens = $null; $errors = $null

@@ -20,6 +20,8 @@ irm https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioToggle/main
 The installer stages and compiles the new files, stops only verified instances
 from this installation, and preserves existing settings. Restarting after upgrade
 is necessary; the interactive installer offers to launch the new tray.
+Rerunning the installed `install.ps1` fetches the published version; only a
+separate source checkout is used for a local-source install.
 
 Use **Configure Devices...**, or:
 
@@ -41,6 +43,14 @@ microphone state for shared-output profiles, validates the target endpoints, and
 sets/verifies Console, Multimedia, and Communications defaults. If any role fails,
 it attempts to restore every changed role and reports any rollback failures.
 Identical profiles are rejected. An unchanged microphone is never rerouted.
+Legacy names normalize the old numeric prefixes inside parentheses on both saved
+and enumerated names; ambiguous normalized matches still require reconfiguration.
+
+Tray workers, one-shot toggles and app synchronization share one per-user routing
+mutex, independent of installation/configuration path. It covers fresh settings,
+target selection, snapshots, switching, verification, rollback and app sync.
+A contending operation waits up to five seconds, then reports busy without
+changing anything. The internal Teams child runs under its parent's lock.
 
 Operations run in bounded worker processes, not the tray's UI thread. Exit waits
 for an active operation; outcomes are retained in `audio_toggle.log` alongside the
@@ -141,6 +151,8 @@ saved endpoint genuinely no longer exists.
 Uninstallation stops only matching `-File` invocations from the installed path,
 rechecks PID identity, and waits for exit before deleting files. Other PowerShell
 scripts are not terminated. If verification fails, quit Audio Toggle and retry.
+Host arguments are parsed up to the actual script entry point: a `-File` token
+inside command text or another script's arguments is never treated as that entry.
 
 ## Development
 

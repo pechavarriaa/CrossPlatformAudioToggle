@@ -85,14 +85,13 @@ function Resolve-AudioDevice {
     param($Reference, [array]$Devices, [switch]$AllowUnavailable)
     if ($null -eq $Reference -or $Reference -eq '') { return $null }
     if ($Reference -is [string]) {
-        $name = $Reference -replace '^\s*(?:\d+|[A-Za-z])\s*[-:]\s*', ''
-        $matches = @($Devices | Where-Object { $_.Name -eq $name })
-        if (-not $matches.Count) {
-            $canonical = ($name.Normalize() -replace '[^\p{L}\p{Nd}]', '').ToLowerInvariant()
-            $matches = @($Devices | Where-Object {
-                ($_.Name.Normalize() -replace '[^\p{L}\p{Nd}]', '').ToLowerInvariant() -eq $canonical
-            })
+        function Get-LegacyAudioName([string]$name) {
+            $name = $name -replace '^\s*(?:\d+|[A-Za-z])\s*[-:]\s*', ''
+            $name = $name -replace '\(\s*\d+\s*-\s*', '('
+            return ($name.Normalize() -replace '[^\p{L}\p{Nd}]', '').ToLowerInvariant()
         }
+        $canonical = Get-LegacyAudioName $Reference
+        $matches = @($Devices | Where-Object { (Get-LegacyAudioName $_.Name) -eq $canonical })
         if ($matches.Count -gt 1) { throw "Ambiguous device '$Reference'. Reconfigure using endpoint IDs." }
         if ($matches.Count -eq 1) { return $matches[0] }
         if ($AllowUnavailable) { return @{ Id = ''; Name = $Reference } }
@@ -102,6 +101,23 @@ function Resolve-AudioDevice {
         if ($AllowUnavailable) { return @{ Id = $Reference.id; Name = $Reference.name } }
     } else { throw 'Invalid device reference. Please configure devices again.' }
     throw 'A selected endpoint is unavailable. Reconnect it or reconfigure devices.'
+}
+
+function Invoke-AudioOperation {
+    param([scriptblock]$Operation)
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try { $sid = $user.User.Value } finally { $user.Dispose() }
+    $mutex = New-Object Threading.Mutex($false, "Global\AudioToggleRouting_$sid")
+    $owned = $false
+    try {
+        try { $owned = $mutex.WaitOne(5000) }
+        catch [Threading.AbandonedMutexException] { $owned = $true }
+        if (-not $owned) { throw 'Another audio operation is running. Please retry.' }
+        & $Operation
+    } finally {
+        if ($owned) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
 }
 
 function Get-AudioTarget {
@@ -276,6 +292,58 @@ function Start-AppConfiguration {
     Write-Host 'App management saved.'
 }
 
+function Get-AudioEntryScript {
+    param([string]$CommandLine)
+    if (-not ('AudioToggle.HostArguments' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace AudioToggle {
+    public static class HostArguments {
+        [DllImport("shell32.dll", SetLastError = true)]
+        private static extern IntPtr CommandLineToArgvW(
+            [MarshalAs(UnmanagedType.LPWStr)] string commandLine, out int count);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr memory);
+        public static string[] Parse(string commandLine) {
+            int count;
+            IntPtr memory = CommandLineToArgvW(commandLine, out count);
+            if (memory == IntPtr.Zero)
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            try {
+                string[] arguments = new string[count];
+                for (int i = 0; i < count; i++)
+                    arguments[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(memory, i * IntPtr.Size));
+                return arguments;
+            } finally { LocalFree(memory); }
+        }
+    }
+}
+'@ -ErrorAction Stop
+    }
+    if (-not $CommandLine) { return $null }
+    $arguments = [AudioToggle.HostArguments]::Parse($CommandLine)
+    for ($index = 1; $index -lt $arguments.Length; $index++) {
+        $argument = $arguments[$index]
+        if ($argument -in @('-File', '-f', '-fi', '-fil')) {
+            if ($index + 1 -lt $arguments.Length) { return $arguments[$index + 1] }
+            return $null
+        }
+        if ($argument -in @('-NoProfile', '-NoLogo', '-NonInteractive', '-NoExit', '-STA', '-MTA')) { continue }
+        if ($argument -in @('-ExecutionPolicy', '-WindowStyle', '-InputFormat', '-OutputFormat',
+            '-Version', '-WorkingDirectory', '-ConfigurationName', '-SettingsFile',
+            '-CustomPipeName', '-PSConsoleFile')) {
+            if ($index + 1 -ge $arguments.Length) { return $null }
+            $index++
+            continue
+        }
+        # Unknown host switches, command text, and script arguments are never searched.
+        if (-not $argument.StartsWith('-')) { return $argument }
+        return $null
+    }
+    return $null
+}
+
 function Stop-AudioToggleProcesses {
     param(
         [string]$ScriptPath,
@@ -286,10 +354,12 @@ function Stop-AudioToggleProcesses {
         [scriptblock]$Read = { param($id) Get-CimInstance Win32_Process -Filter "ProcessId=$id" },
         [scriptblock]$Stop = { param($id) Stop-Process -Id $id -Force -ErrorAction Stop }
     )
-    $escaped = [regex]::Escape([IO.Path]::GetFullPath($ScriptPath))
-    $pattern = '(?i)(?:^|\s)-File\s+(?:"' + $escaped + '"|' + $escaped + ')(?=\s|$)'
+    $expected = [IO.Path]::GetFullPath($ScriptPath)
     foreach ($process in @(& $List)) {
-        if ($process.ProcessId -eq $PID -or $process.CommandLine -notmatch $pattern) { continue }
+        if ($process.ProcessId -eq $PID) { continue }
+        $entry = Get-AudioEntryScript $process.CommandLine
+        if (-not $entry -or -not [IO.Path]::IsPathRooted($entry) -or
+            [IO.Path]::GetFullPath($entry) -ine $expected) { continue }
         $current = & $Read $process.ProcessId
         if (-not $current -or $current.CommandLine -cne $process.CommandLine -or
             $current.CreationDate -ne $process.CreationDate) { continue }
@@ -305,5 +375,5 @@ function Stop-AudioToggleProcesses {
 }
 
 Export-ModuleMember -Function Initialize-AudioToggleNative, New-AudioBackend, Read-AudioToggleConfig,
-    Update-AudioToggleConfig, Resolve-AudioDevice, Get-AudioTarget, Invoke-AudioProfileToggle,
+    Update-AudioToggleConfig, Resolve-AudioDevice, Get-AudioTarget, Invoke-AudioProfileToggle, Invoke-AudioOperation,
     Read-AudioChoice, Start-AudioConfiguration, Start-AppConfiguration, Stop-AudioToggleProcesses

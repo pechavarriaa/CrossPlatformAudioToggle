@@ -25,9 +25,17 @@ function New-AudioShortcut {
     $shortcut.Save()
 }
 
+function Test-AudioLocalSource {
+    param([string]$SourceDirectory, [string]$InstallDirectory)
+    if (-not $SourceDirectory) { return $false }
+    $source = [IO.Path]::GetFullPath($SourceDirectory).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $installed = [IO.Path]::GetFullPath($InstallDirectory).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    return ($source -ine $installed -and (Test-Path -LiteralPath (Join-Path $source 'AudioToggle.CoreAudio.cs')))
+}
+
 if (-not $Reconfigure -and -not $ConfigureApps) {
     [IO.Directory]::CreateDirectory($installDir) | Out-Null
-    $localSource = $PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'AudioToggle.CoreAudio.cs'))
+    $localSource = Test-AudioLocalSource $PSScriptRoot $installDir
     $staging = Join-Path ([IO.Path]::GetTempPath()) ('audio-toggle-install-' + [Guid]::NewGuid().ToString('N'))
     try {
         [IO.Directory]::CreateDirectory($staging) | Out-Null

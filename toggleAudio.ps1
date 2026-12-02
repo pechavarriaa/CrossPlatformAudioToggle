@@ -20,18 +20,22 @@ if ($ToggleOnce -or $SyncApps -or $TeamsWorker) {
             Import-Module (Join-Path $PSScriptRoot 'AudioToggle.Apps.psm1') -Force
             $request = Read-AudioToggleConfig $RequestPath
             $result = Invoke-TeamsWorker $request.Profile $request.Config
-        } elseif ($ToggleOnce) {
-            $result = Invoke-AudioProfileToggle (Read-AudioToggleConfig $ConfigPath) -LastProfile $LastProfile
         } else {
-            $config = Read-AudioToggleConfig $ConfigPath
-            $backend = New-AudioBackend
-            $profile = @{ Output = & $backend.Current 'Render' 'Console'; Input = $null }
-            if (@(& $backend.Devices 'Capture').Count) {
-                $profile.Input = & $backend.Current 'Capture' 'Communications'
+            $result = Invoke-AudioOperation {
+                if ($ToggleOnce) {
+                    Invoke-AudioProfileToggle (Read-AudioToggleConfig $ConfigPath) -LastProfile $LastProfile
+                } else {
+                    $config = Read-AudioToggleConfig $ConfigPath
+                    $backend = New-AudioBackend
+                    $profile = @{ Output = & $backend.Current 'Render' 'Console'; Input = $null }
+                    if (@(& $backend.Devices 'Capture').Count) {
+                        $profile.Input = & $backend.Current 'Capture' 'Communications'
+                    }
+                    $apps = & $backend.Sync $profile $config
+                    if (-not $apps) { throw 'No managed apps are enabled. Choose Manage App Audio first.' }
+                    @{ Success = ($apps.Status -ne 'failed'); Message = $apps.Detail; ProfileIndex = $LastProfile }
+                }
             }
-            $apps = & $backend.Sync $profile $config
-            if (-not $apps) { throw 'No managed apps are enabled. Choose Manage App Audio first.' }
-            $result = @{ Success = ($apps.Status -ne 'failed'); Message = $apps.Detail; ProfileIndex = $LastProfile }
         }
     } catch {
         if ($TeamsWorker) { $result = @{ Status = 'failed'; Detail = $_.Exception.Message } }
