@@ -1,0 +1,20 @@
+name: Windows
+on:
+  push:
+    paths: ["**/*.ps1", "**/*.psm1", "**/*.cs", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["**/*.ps1", "**/*.psm1", "**/*.cs", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test configuration, routing, Teams controller, and native compilation
+        shell: ${{ matrix.shell }}
+        run: .\tests\windows\Test-AudioToggle.ps1

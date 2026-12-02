@@ -40,6 +40,9 @@ curl -fsSL https://raw.githubusercontent.com/pechavarriaa/CrossPlatformAudioTogg
 - **System Tray**: Native Windows tray icon
 - **Requirements**: Windows 10/11, PowerShell 5.1+
 - **Auto-Start**: Startup folder integration
+- **Reliable profiles**: Persistent endpoint IDs, optional microphones, per-role verification and rollback, and background operations
+- **App-specific audio**: Disabled-by-default experimental Teams device-settings management using Windows UI Automation
+- **[Full Windows Documentation →](README_WINDOWS.md)**
 
 ### macOS
 - **Technology**: Python 3 with rumps (menu bar library)
@@ -75,7 +78,7 @@ The application allows you to configure two audio profiles:
 
 With a single click, toggle between these two configurations - both output and input devices switch automatically.
 
-On macOS, microphones can instead be left unchanged for output-only profiles.
+On Windows and macOS, microphones can instead be left unchanged for output-only profiles.
 The macOS labels are Profile 1 (Desktop) and Profile 2 (Headset); profiles can
 share an output when their microphone settings differ.
 
@@ -194,6 +197,6 @@ If you find this project helpful, consider:
 ---
 
 **Platform-Specific Documentation:**
-- [Windows Documentation](https://github.com/pechavarriaa/CrossPlatformAudioToggle/blob/main/README.md)
+- [Windows Documentation](README_WINDOWS.md)
 - [macOS Documentation](README_MAC.md)
 - [Linux Documentation](README_LINUX.md)

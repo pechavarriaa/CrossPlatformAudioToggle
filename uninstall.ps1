@@ -8,7 +8,7 @@
     https://github.com/pechavarriaa/CrossPlatformAudioToggle
 #>
 
-$ErrorActionPreference = "SilentlyContinue"
+$ErrorActionPreference = "Stop"
 
 $installDir = Join-Path $env:LOCALAPPDATA "AudioToggle"
 $startMenuShortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Audio Toggle.lnk"
@@ -18,9 +18,13 @@ $desktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "Audio To
 Write-Host "Uninstalling Audio Toggle..." -ForegroundColor Cyan
 
 # Stop running instances
-Get-Process powershell | Where-Object {
-    $_.MainWindowTitle -eq "" -and $_.CommandLine -like "*toggleAudio*"
-} | Stop-Process -Force 2>$null
+$modulePath = Join-Path $installDir 'AudioToggle.Core.psm1'
+if (Test-Path -LiteralPath $modulePath) {
+    Import-Module $modulePath -Force
+    Stop-AudioToggleProcesses -ScriptPath (Join-Path $installDir 'toggleAudio.ps1')
+} else {
+    throw 'The verified shutdown helper is missing. Exit Audio Toggle and rerun the current installer before uninstalling.'
+}
 
 # Remove shortcuts
 if (Test-Path $startMenuShortcut) {
