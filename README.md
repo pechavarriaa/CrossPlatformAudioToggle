@@ -77,8 +77,8 @@ The application allows you to configure two audio profiles:
 
 With a single click, toggle between these two configurations - both output and input devices switch automatically.
 
-On macOS and Linux, microphones can instead be left unchanged for output-only profiles.
-The macOS/Linux labels are Profile 1 (Desktop) and Profile 2 (Headset); profiles can
+On macOS, microphones can instead be left unchanged for output-only profiles.
+The macOS labels are Profile 1 (Desktop) and Profile 2 (Headset); profiles can
 share an output when their microphone settings differ.
 
 ![Description](https://github.com/user-attachments/assets/92e64a56-dd6f-449e-a71c-be7ed4fba41c)
