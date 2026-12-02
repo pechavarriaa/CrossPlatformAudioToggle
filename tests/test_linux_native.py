@@ -11,7 +11,7 @@ from pathlib import Path
 
 from audio_toggle_core import read_config, write_config
 from audio_toggle_linux_core import LinuxRouter, PulseAudioSource
-from audio_toggle_linux_lifecycle import stop_installation
+from audio_toggle_linux_lifecycle import process_identity, stop_installation
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -150,11 +150,19 @@ class PrivatePulseAudioTests(unittest.TestCase):
         router = LinuxRouter(self.source)
         _, warnings = router.toggle(self.configuration())
         self.assertEqual(warnings, [])
-        self.assertEqual(str(self.source.records("sink-inputs")[0]["sink"]), self.outputs["toggle_desktop"].device_id)
-        self.assertEqual(str(recording_streams()[0]["source"]), self.inputs["toggle_desktop_mic"].device_id)
-        router.toggle(self.configuration())
+        # Some server versions automatically move streams on default changes.
+        # Hold defaults constant so this proves the explicit moves, not server policy.
+        shared = {
+            **self.configuration(), "speaker_device": self.outputs["toggle_headset"].reference(),
+            "speaker_input": None,
+        }
+        router.toggle(shared)
+        playback_index = str(self.source.records("sink-inputs")[0]["index"])
+        recording_index = str(recording_streams()[0]["index"])
+        self.source._run("move-sink-input", playback_index, "toggle_desktop")
+        self.source._run("move-source-output", recording_index, "toggle_desktop_mic")
         _, warnings = router.toggle({
-            **self.configuration(), "move_playback_streams": True, "move_recording_streams": True,
+            **shared, "move_playback_streams": True, "move_recording_streams": True,
         })
         self.assertEqual(warnings, [])
         self.assertEqual(str(self.source.records("sink-inputs")[0]["sink"]), self.outputs["toggle_headset"].device_id)
@@ -172,20 +180,33 @@ class PrivatePulseAudioTests(unittest.TestCase):
         installed = home / ".local" / "share" / "audio_toggle" / "audio_toggle_linux.py"
         desktop = home / ".local" / "share" / "applications" / "audio-toggle.desktop"
         subprocess.run(["desktop-file-validate", str(desktop)], check=True, capture_output=True, timeout=5)
-        from gi.repository import Gio
+        from gi.repository import Gio, GLib
         launch = Gio.DesktopAppInfo.new_from_filename(str(desktop))
         self.assertIsNotNone(launch)
-        self.assertEqual(launch.get_executable(), sys.executable)
+        _, arguments = GLib.shell_parse_argv(launch.get_commandline())
+        self.assertEqual(arguments[0], sys.executable)
+        self.assertEqual(arguments[1].replace("%%", "%"), str(installed))
         self.assertIn("100%%", launch.get_commandline())
         config_path = home / ".config" / "audio_toggle" / "config.json"
         write_config({**self.configuration(), "custom": {"preserved": True}}, config_path)
+        lock_path = config_path.parent / ".audio_toggle.lock"
+        context = Gio.AppLaunchContext()
+        for key, value in environment.items():
+            context.setenv(key, value)
+        self.addCleanup(lambda: stop_installation(installed))
+        self.assertTrue(launch.launch([], context))
+        self.wait_for(
+            lambda: lock_path.exists() and lock_path.read_text().isdecimal()
+            and process_identity(Path("/proc") / lock_path.read_text(), installed) is not None,
+            "The generated desktop entry did not launch the correct script",
+        )
+        stop_installation(installed)
         logfile = (home / "tray-test.log").open("w+")
         self.addCleanup(logfile.close)
         process = subprocess.Popen(
             [sys.executable, "-u", str(installed)], env=environment, stdout=logfile, stderr=logfile,
         )
         self.addCleanup(lambda: self.stop_owned_tray(process))
-        lock_path = config_path.parent / ".audio_toggle.lock"
         self.wait_for(lambda: lock_path.exists() and lock_path.read_text() == str(process.pid), "Tray did not acquire its lock")
         time.sleep(0.5)
         if process.poll() is not None:
@@ -200,6 +221,14 @@ class PrivatePulseAudioTests(unittest.TestCase):
             [sys.executable, str(installed), "--check"], env=environment,
             check=True, capture_output=True, timeout=10,
         )
+        inode = lock_path.stat().st_ino
+        subprocess.run(
+            ["bash", str(installed.parent / "uninstall_linux.sh")], env=environment,
+            stdin=subprocess.DEVNULL, check=True, capture_output=True, timeout=30,
+        )
+        self.assertFalse(installed.exists())
+        self.assertTrue(config_path.exists())
+        self.assertEqual(lock_path.stat().st_ino, inode)
 
     def stop_owned_tray(self, process):
         if process.poll() is None:

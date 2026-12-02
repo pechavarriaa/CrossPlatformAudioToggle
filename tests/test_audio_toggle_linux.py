@@ -98,16 +98,16 @@ class LinuxRoutingTests(unittest.TestCase):
         self.assertEqual(source.move_streams.call_args_list[1].args, (MIC, "input"))
         self.assertEqual(warnings, ["stream rejected", "stream rejected"])
 
-    @unittest.skipUnless(sys.platform == "linux", "Linux flock")
     def test_each_toggle_reloads_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             router = LinuxRouter(FakeSource())
             write_config(configuration(None, None), path)
-            toggle_from_file(router, path)
-            write_config({**configuration(None, None), "headset_output": "disconnected"}, path)
-            with self.assertRaisesRegex(AudioError, "unavailable"):
+            with patch("audio_toggle_linux_core.routing_lock", return_value=contextlib.nullcontext()):
                 toggle_from_file(router, path)
+                write_config({**configuration(None, None), "speaker_device": "disconnected"}, path)
+                with self.assertRaisesRegex(AudioError, "unavailable"):
+                    toggle_from_file(router, path)
 
 
 class PulseAdapterTests(unittest.TestCase):
